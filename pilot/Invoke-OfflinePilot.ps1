@@ -2,13 +2,19 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param(
-    [string]$BundlePath = (Join-Path $PSScriptRoot '..\pilot-x64'),
+    [string]$BundlePath,
     [switch]$Apply,
-    [switch]$SmokeTest
+    [switch]$SmokeTest,
+    [switch]$PreviewJson,
+    [switch]$ResultJson,
+    [switch]$Verify,
+    [ValidatePattern('^(WSL|Ubuntu|Docker)(,(WSL|Ubuntu|Docker))*$')]
+    [string]$Selected = 'WSL,Ubuntu,Docker'
 )
 
 $ErrorActionPreference = 'Stop'
 $packages = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'packages.json') -Raw | ConvertFrom-Json
+if (!$BundlePath) { $BundlePath = Join-Path $PSScriptRoot '..\pilot-x64' }
 $bundle = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BundlePath)
 $stateKey = 'HKCU:\Software\nav-win\OfflinePilot'
 $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
@@ -20,6 +26,27 @@ if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $windows.DisplayVersion -ne '26H
 }
 if ($SmokeTest -and !$Apply) {
     throw 'Use -Apply with -SmokeTest to allow the local test image to be loaded and run.'
+}
+if ($PreviewJson -and $Apply) {
+    throw '-PreviewJson is only available for read-only previews.'
+}
+if ($Verify -and !$Apply) { throw '-Verify requires -Apply.' }
+
+$structured = $PreviewJson -or $ResultJson
+$selection = $Selected.Split(',')
+if ($SmokeTest -and 'Docker' -notin $selection) { throw '-SmokeTest requires Docker in the selection.' }
+$stepDetailsByName = @{}
+if ($structured) { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }
+
+function Write-StepDetail([string]$message) {
+    if ($structured) { $stepDetails.Add($message) }
+    else { Write-Host $message }
+}
+
+function Write-StepOutput {
+    process {
+        if (!$structured) { $_ | Out-Host }
+    }
 }
 
 function Get-VerifiedPayload($package) {
@@ -70,7 +97,7 @@ function Invoke-WslStep {
     $feature = (Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform).State.ToString()
     $marker = if (Test-Path -LiteralPath $stateKey) { (Get-ItemProperty -LiteralPath $stateKey).RebootBoot }
     if ($feature -eq 'EnablePending' -or $marker -eq $boot) {
-        Write-Host 'WSL requires a Windows restart. Restart, sign in as the same user, and rerun.'
+        Write-StepDetail 'Windows must restart before provisioning can continue.'
         return 'Restart'
     }
     if ($feature -notin 'Enabled', 'Disabled') {
@@ -80,19 +107,19 @@ function Invoke-WslStep {
 
     $version = Get-WslVersion
     if ($version) {
-        Write-Host "Detected WSL $version."
+        Write-StepDetail "Detected WSL $version."
         if ($version -lt [version]$packages.wsl.minimumVersion) {
             throw "WSL $version needs a separately approved upgrade to at least $($packages.wsl.minimumVersion)."
         }
         if ($version -lt [version]$packages.wsl.version) {
-            Write-Host "Reusing compatible WSL $version. The bundle contains $($packages.wsl.version) for a future upgrade test."
+            Write-StepDetail "Reusing compatible WSL $version. The bundle contains $($packages.wsl.version) for a future upgrade test."
         }
     }
     if ($version -and $feature -eq 'Enabled') { return 'Ready' }
 
     if (!$version) { $installer = Get-VerifiedPayload $packages.wsl }
     if (!$Apply) {
-        Write-Host "Plan: prepare WSL from local files as needed, then restart Windows."
+        Write-StepDetail 'Plan: prepare WSL from local files as needed, then restart Windows.'
         return 'Planned'
     }
 
@@ -102,9 +129,9 @@ function Invoke-WslStep {
         [void](Get-ExitCode $msi @('/i', ('"{0}"' -f $installer), '/qn', '/norestart'))
     }
     if ($feature -eq 'Disabled') {
-        Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart | Out-Null
+        Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart -WarningAction SilentlyContinue | Out-Null
     }
-    Write-Host 'Restart Windows, sign in as the same user, and rerun the same command.'
+    Write-StepDetail 'Restart Windows, sign in as the same user, and reopen nav-win.'
     return 'Restart'
 }
 
@@ -118,13 +145,13 @@ function Invoke-UbuntuStep {
     $distro = Get-UbuntuRegistration
     if (!$distro) {
         $path = Get-VerifiedPayload $packages.ubuntu
-        if (!$Apply) { Write-Host "Plan: install $name from the local image."; return 'Planned' }
+        if (!$Apply) { Write-StepDetail "Plan: install $name from the local image."; return 'Planned' }
         $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
-        & $wsl --install --from-file $path --no-launch | Out-Host
+        & $wsl --install --from-file $path --no-launch | Write-StepOutput
         if ($LASTEXITCODE -ne 0) { throw "Ubuntu installation returned exit code $LASTEXITCODE." }
         $distro = Get-UbuntuRegistration
     } else {
-        Write-Host "Reusing $name for the current Windows user."
+        Write-StepDetail "Reusing $name for the current Windows user."
     }
     if (@($distro).Count -ne 1 -or $distro.Version -ne 2) {
         throw "Expected a single $name registration using WSL 2. Review the registered distributions."
@@ -143,9 +170,13 @@ function Invoke-DockerStep {
     $desktop = @(Get-DockerDesktop)
     if ($desktop.Count -eq 0) {
         $installer = Get-VerifiedPayload $packages.docker
-        if (!$Apply) { Write-Host 'Plan: install Docker Desktop for the current user.'; return 'Planned' }
+        if (!$Apply) { Write-StepDetail 'Plan: install Docker Desktop for the current user.'; return 'Planned' }
         $code = Get-ExitCode $installer @('install', '--quiet', '--user', '--backend=wsl-2', '--disable-analytics')
-        if ($code -eq 3010) { Set-RebootMarker; return 'Restart' }
+        if ($code -eq 3010) {
+            Set-RebootMarker
+            Write-StepDetail 'Restart Windows to finish Docker Desktop setup.'
+            return 'Restart'
+        }
         $desktop = @(Get-DockerDesktop)
     }
     if ($desktop.Count -ne 1) { throw 'Expected a single Docker Desktop installation. Review the install scopes.' }
@@ -153,7 +184,7 @@ function Invoke-DockerStep {
     if ($version -lt [version]$packages.docker.minimumVersion) {
         throw "Docker Desktop $version is older than the pilot version. Review the upgrade separately."
     }
-    Write-Host "Docker Desktop $version is present. Start it as the current user and complete first-run setup if needed."
+    Write-StepDetail "Docker Desktop $version is present. Start it as the current user and complete first-run setup if needed."
     return 'Ready'
 }
 
@@ -161,15 +192,24 @@ function Invoke-DockerSmokeTest {
     $desktop = Get-DockerDesktop
     $docker = Join-Path (Split-Path -Parent $desktop) 'resources\bin\docker.exe'
     $engine = 'npipe:////./pipe/dockerDesktopLinuxEngine'
-    & $docker --host $engine info --format '{{.OSType}}/{{.Architecture}}' | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'Start Docker Desktop and complete its first-run setup, then rerun the test.' }
+    $ErrorActionPreference = 'Continue'
+    $engineInfo = & $docker --host $engine info --format '{{.OSType}}/{{.Architecture}}' 2>$null
+    $engineExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($engineExit -ne 0) {
+        $message = 'Open Docker Desktop, complete any first-run prompts, and wait for its engine to start. Then retry verification.'
+        if (!$Verify) { throw $message }
+        Write-StepDetail $message
+        return 'Action'
+    }
+    $engineInfo | Write-StepOutput
 
     $image = $packages.smokeImage
     $id = & $docker --host $engine image ls --no-trunc --quiet $image.tag
     if ($LASTEXITCODE -ne 0) { throw 'Could not query local Docker images.' }
     if (!$id) {
         $archive = Get-VerifiedPayload $image
-        & $docker --host $engine load --input $archive | Out-Host
+        & $docker --host $engine load --input $archive | Write-StepOutput
         if ($LASTEXITCODE -ne 0) { throw 'Docker could not load the local image.' }
         $id = & $docker --host $engine image ls --no-trunc --quiet $image.tag
         if ($LASTEXITCODE -ne 0) { throw 'Could not identify the loaded Docker image.' }
@@ -178,15 +218,37 @@ function Invoke-DockerSmokeTest {
     if (@($id).Count -ne 1 -or $id -notin $image.ids) {
         throw "Local image $($image.tag) could not be matched to the pilot image. It was preserved."
     }
-    & $docker --host $engine run --rm --pull=never --network=none $id | Out-Host
+    & $docker --host $engine run --rm --pull=never --network=none $id | Write-StepOutput
     if ($LASTEXITCODE -ne 0) { throw 'The offline Docker container did not run successfully.' }
+    Write-StepDetail 'Docker ran the local Hello World image with pulling and container networking disabled.'
+    return 'Ready'
+}
+
+function Invoke-WslVerification {
+    $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    & $wsl --status | Write-StepOutput
+    if ($LASTEXITCODE -ne 0) { throw "WSL status returned exit code $LASTEXITCODE." }
+    Write-StepDetail 'WSL reports that it is ready.'
+    return 'Ready'
+}
+
+function Invoke-UbuntuVerification {
+    $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    & $wsl --distribution $packages.ubuntu.distribution --user root --exec /usr/bin/true | Write-StepOutput
+    if ($LASTEXITCODE -ne 0) { throw "Ubuntu failed to boot with exit code $LASTEXITCODE." }
+    Write-StepDetail 'Ubuntu booted under WSL 2. Open Ubuntu to set up your Linux user if needed.'
     return 'Ready'
 }
 
 function Invoke-Step([string]$name, [scriptblock]$action) {
+    $stepDetails = [System.Collections.Generic.List[string]]::new()
+    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $name") }
     try { return & $action } catch {
-        Write-Warning "${name}: $($_.Exception.Message)"
+        if ($structured) { $stepDetails.Add($_.Exception.Message) }
+        else { Write-Warning "${name}: $($_.Exception.Message)" }
         return 'Failed'
+    } finally {
+        if ($structured) { $stepDetailsByName[$name] = $stepDetails.ToArray() }
     }
 }
 
@@ -197,21 +259,54 @@ try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'Another nav-win pilot run is active.' }
     }
-    $result = [ordered]@{ WSL = (Invoke-Step 'WSL' ${function:Invoke-WslStep}); Ubuntu = 'Blocked'; Docker = 'Blocked' }
-    if ($result.WSL -in 'Ready', 'Planned') {
-        if ($result.WSL -eq 'Planned') { Write-Host 'Ubuntu and Docker depend on the WSL setup and restart.' }
-        $result.Ubuntu = Invoke-Step 'Ubuntu' ${function:Invoke-UbuntuStep}
-        $result.Docker = Invoke-Step 'Docker' ${function:Invoke-DockerStep}
+    $result = [ordered]@{ WSL = (Invoke-Step 'WSL' ${function:Invoke-WslStep}) }
+    if ($result.WSL -eq 'Planned' -and !$structured) {
+        Write-Host 'Ubuntu and Docker depend on the WSL setup and restart.'
     }
-    if ($SmokeTest) {
+    if ('Ubuntu' -in $selection) {
+        $result.Ubuntu = if ($result.WSL -in 'Ready', 'Planned') { Invoke-Step 'Ubuntu' ${function:Invoke-UbuntuStep} }
+            else { 'Blocked' }
+    }
+    if ('Docker' -in $selection) {
+        $result.Docker = if ($result.WSL -in 'Ready', 'Planned') { Invoke-Step 'Docker' ${function:Invoke-DockerStep} }
+            else { 'Blocked' }
+    }
+    if ($Verify) {
+        $checks = [ordered]@{ WSL = ${function:Invoke-WslVerification} }
+        if ('Ubuntu' -in $selection) { $checks.Ubuntu = ${function:Invoke-UbuntuVerification} }
+        if ('Docker' -in $selection) { $checks.Docker = ${function:Invoke-DockerSmokeTest} }
+        foreach ($name in $checks.Keys) {
+            $check = "$name verification"
+            if ($result[$name] -eq 'Ready') { $result[$check] = Invoke-Step $check $checks[$name] }
+            else {
+                $result[$check] = 'Blocked'
+                $stepDetailsByName[$check] = @("Waiting for $name setup.")
+            }
+        }
+    } elseif ($SmokeTest) {
         $result['Docker smoke test'] = 'Blocked'
         if ($result.Docker -eq 'Ready') {
             $result['Docker smoke test'] = Invoke-Step 'Docker smoke test' ${function:Invoke-DockerSmokeTest}
         }
     }
-    [pscustomobject]$result | Format-List | Out-Host
+    if ($structured) {
+        $steps = foreach ($name in $result.Keys) {
+            $details = if ($stepDetailsByName.ContainsKey($name)) { $stepDetailsByName[$name] }
+                elseif ($result[$name] -eq 'Blocked') { 'Waiting for WSL to be ready.' }
+            [pscustomobject]@{
+                Name = $name
+                Status = $result[$name]
+                Details = @($details)
+            }
+        }
+        [pscustomobject]@{ Steps = @($steps); RestartRequired = ($result.Values -contains 'Restart') } |
+            ConvertTo-Json -Compress -Depth 4
+    } else {
+        [pscustomobject]$result | Format-List | Out-Host
+    }
     if ($result.Values -contains 'Failed') { exit 1 }
     if ($result.Values -contains 'Restart') { exit 3010 }
+    if ($result.Values -contains 'Action') { exit 2 }
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

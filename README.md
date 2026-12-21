@@ -7,18 +7,32 @@ nav-win is Navid Esmaeilzadeh’s personal recipe for a Windows developer and po
 ## What it will do
 
 1. **Build the package on a connected machine.** Choose what to carry, acquire official installers and their dependencies, and add any local files such as fonts.
-2. **Run the package after signing in to Windows.** Open the wizard manually and choose which bundled apps and settings to apply.
+2. **Run the package after signing in to Windows.** Open the wizard from the machine's single administrator account and approve Windows' elevation prompt if shown. Choose which bundled apps and settings to apply.
 3. **Finish offline.** Install from local files, apply system and account preferences, and resume provisioning after any required restart.
 
 The package can be carried on a USB drive or copied locally. If you want a debloated Windows install, we recommend preparing the machine with [WinUtil’s Win11 Creator](https://winutil.christitus.com/guides/win11creator/) and running nav-win after you sign in. Stock Windows is also supported.
 
-The initial validation target is **Windows 11 26H2 Pro and Enterprise**. Compatibility with older Windows 11 and Windows 10 Pro and Enterprise builds is a separate goal for the standalone wizard. Specific builds and supported app versions still need to be tested.
+The first milestone is a working desktop app on the **Windows 11 26H2 Enterprise x64** VM used for the offline pilot. The app will use the installers we already staged. Testing other Windows 11 editions comes after the app works on this baseline.
 
 See [Project decisions](DECISIONS.md) for scope, architecture, and the proposed app catalog, and [Roadmap](ROADMAP.md) for milestones and acceptance criteria.
 
+## Build and run the desktop app
+
+On a Windows development machine with the .NET 10 SDK, build the WPF app with:
+
+```powershell
+dotnet build app/NavWin.csproj -c Release --source https://api.nuget.org/v3/index.json
+```
+
+Copy the contents of `app/bin/Release/net48` to the offline target, keeping the `pilot` and staged `pilot-x64` directories beside `nav-win.exe`. Open the app from the target administrator account.
+
+1. Select the components you want. **Preview** checks the installed apps and local files.
+2. Click **Apply and verify**. If Windows needs a restart, reboot, sign in to the same account, reopen nav-win, and click **Apply and verify** again. The app restores your selections and the runner reuses completed installs.
+3. Review the verification results. The runner checks WSL, boots Ubuntu, and runs the local Docker test image for the components you selected. If Docker Desktop needs first-run setup, open it, review any prompts, and wait for the engine to start before retrying.
+
 ## Run the offline pilot
 
-The PowerShell pilot covers WSL 2, Ubuntu, and Docker Desktop on x64 Windows 11 26H2 Pro and Enterprise. Use a disposable VM with nested virtualization and 8 GB of guest RAM for Docker. Stage the files listed in [the pilot manifest](pilot/packages.json) in a folder named `pilot-x64` next to `pilot`, or supply their location with `-BundlePath`. Copy both folders to the target, disconnect it from the internet, and open Windows PowerShell as administrator from the account that will use Ubuntu and Docker.
+The PowerShell pilot covers WSL 2, Ubuntu, and Docker Desktop and has been verified on Windows 11 26H2 Enterprise x64. Use a disposable VM with nested virtualization and 8 GB of guest RAM for Docker. Stage the files listed in [the pilot manifest](pilot/packages.json) in a folder named `pilot-x64` next to `pilot`, or supply their location with `-BundlePath`. Copy both folders to the target, disconnect it from the internet, and open Windows PowerShell as administrator from the account that will use Ubuntu and Docker.
 
 ```powershell
 # Inspect what the runner would do.

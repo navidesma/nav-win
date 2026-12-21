@@ -4,15 +4,17 @@
 
 - **The recipe is the product.** nav-win packages an opinionated starting point for developers and power users and lets users customize it.
 - **Provision after sign-in.** Users run nav-win on an existing Windows installation. ISO generation, Windows Setup, account creation, and debloating are outside the product scope. Windows Update, Defender, Secure Boot, and ordinary activation behavior remain in place.
+- **Provision one local administrator.** The offline target has one user, signed in with their own administrator account. Apply all per-user settings and installs to that account.
 - **Prepare online, provision offline.** Everything selected for an offline run must already be in the package or available as a compatible Windows component. The builder should surface missing payloads before export. Cloud authentication, hosted AI inference, and similar connected features can be set up separately.
 - **Release the recipe and builder first.** A public prebuilt bundle is a separate distribution decision. For local builds, acquire installers from official sources or let users supply them. Use terms still apply. Any public binary bundle needs clearance for its exact contents.
 - **Use stock Windows as the baseline.** Recommend WinUtil’s Win11 Creator for users who want debloating before provisioning. Review WinUtil’s install recipes as a possible source of reusable metadata and flags. Offline execution should be able to launch verified local installers directly.
 
 ## Technical direction
 
-- **C# and WPF for the wizard.** Use a separate C# provisioning core to keep installer sequencing, detection, progress, and recovery independent of the UI. Pick the .NET version and packaging after testing the desired Windows compatibility floor.
+- **Build the desktop app first.** Use our Windows 11 26H2 Enterprise x64 VM and the staged installers for the first working app. Add bundle creation and test more Windows editions once the app works on that baseline.
+- **C# and WPF for the wizard.** Target the .NET Framework runtime included with Windows 11 so the offline target can open nav-win without a separate runtime installer. The window uses the PowerShell runner's JSON preview to share the CLI's detection and planning rules.
 - **Use manifests for the catalog.** Record package versions, official sources, hashes, prerequisites, silent arguments, install scope, detection rules, and reboot behavior. JSON is the starting choice.
-- **Use PowerShell where Windows provides suitable cmdlets.** Keep privileged machine operations separate from settings that belong to the signed-in user. Ask for elevation when needed and apply per-user settings in the intended account.
+- **Elevate at launch.** Set `requireAdministrator` in the desktop app manifest so Windows handles elevation when the user opens nav-win. Use PowerShell where Windows provides suitable cmdlets.
 - **Keep the artifact portable.** Provide one bundle with a single wizard entry point. Whether it is delivered as an archive or a self-extracting package is open.
 
 ## Provisioning on existing machines

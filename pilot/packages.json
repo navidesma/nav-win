@@ -1,0 +1,27 @@
+{
+  "wsl": {
+    "version": "3.0.5",
+    "minimumVersion": "2.4.10",
+    "file": "wsl.3.0.5.0.x64.msi",
+    "sha256": "2313efc5873e3f8552f42e77f950fabd913c0289078fa89d2100f3421a525eaa"
+  },
+  "ubuntu": {
+    "distribution": "Ubuntu-26.04",
+    "file": "ubuntu-26.04.1-wsl-amd64.wsl",
+    "sha256": "48d56724b5c8e60f24893e83e73bbb58c60b3ca22fba3da977075420acd54104"
+  },
+  "docker": {
+    "minimumVersion": "4.103.0",
+    "file": "Docker Desktop Installer.exe",
+    "sha256": "f4466956220afa71a3faaba6ee37b695dba9ec5e26f8e59081556f107dd9f81a"
+  },
+  "smokeImage": {
+    "tag": "hello-world:latest",
+    "ids": [
+      "sha256:d1a8d0a4eeb63aff09f5f34d4d80505e0ba81905f36158cc3970d8e07179e59e",
+      "sha256:e2ac70e7319a02c5a477f5825259bd118b94e8b02c279c67afa63adab6d8685b"
+    ],
+    "file": "hello-world-linux-amd64.tar",
+    "sha256": "b9ff82298ab4299f3d8f95b61d9fa8f01cefa684950e09c390238337107b38da"
+  }
+}

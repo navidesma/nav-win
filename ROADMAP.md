@@ -13,10 +13,13 @@ Docker Desktop 4.103.0 installed per-user from its local installer with the WSL 
 
 ## 2. Build the first end-to-end flow
 
+- Start with a PowerShell pilot runner for the tested WSL, Ubuntu, and Docker packages. Inspect the machine before applying changes, verify local files, and rerun after reboot with the same Windows account. Use the runner to validate the workflow before adding the builder and WPF wizard.
 - Export a portable package with a small representative catalog, a WPF launcher, and verified local installers.
 - Let users select and skip apps, apply one machine-scoped change and one user-scoped setting, and see clear progress and failures.
 - Run the package offline on clean and previously configured systems. Verify that compatible installs are reused, supported upgrades are offered, and settings conflicts are shown with a suggested override. Exercise unsupported features, missing installers, and cancelled elevation. Verify that independent work continues when a prerequisite blocks its dependents.
 - Resume after a real reboot and verify that completed steps are detected and skipped apps stay uninstalled. Test removing and reconnecting the bundle during recovery.
+
+The pilot runner was exercised on the disconnected, previously configured Enterprise VM. It reused the installed components, preserved the Ubuntu test file, and ran the local Docker image. A missing Ubuntu payload was simulated and Docker detection continued. Simulated boot markers verified the restart gate and state reconciliation. A clean runner install across a real reboot still needs to be tested.
 
 ## 3. Complete the recipe
 

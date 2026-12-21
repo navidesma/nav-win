@@ -15,3 +15,19 @@ The package can be carried on a USB drive or copied locally. If you want a deblo
 The initial validation target is **Windows 11 26H2 Pro and Enterprise**. Compatibility with older Windows 11 and Windows 10 Pro and Enterprise builds is a separate goal for the standalone wizard. Specific builds and supported app versions still need to be tested.
 
 See [Project decisions](DECISIONS.md) for scope, architecture, and the proposed app catalog, and [Roadmap](ROADMAP.md) for milestones and acceptance criteria.
+
+## Run the offline pilot
+
+The PowerShell pilot covers WSL 2, Ubuntu, and Docker Desktop on x64 Windows 11 26H2 Pro and Enterprise. Use a disposable VM with nested virtualization and 8 GB of guest RAM for Docker. Stage the files listed in [the pilot manifest](pilot/packages.json) in a folder named `pilot-x64` next to `pilot`, or supply their location with `-BundlePath`. Copy both folders to the target, disconnect it from the internet, and open Windows PowerShell as administrator from the account that will use Ubuntu and Docker.
+
+```powershell
+# Inspect what the runner would do.
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\pilot\Invoke-OfflinePilot.ps1
+
+# Install missing components from the bundle.
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\pilot\Invoke-OfflinePilot.ps1 -Apply
+```
+
+If the runner requests a reboot, restart Windows, sign in as the same user, and rerun the same command. It detects completed steps again and reuses compatible installs. Exit code `3010` means a reboot is needed. A failed step returns `1`. Ubuntu and Docker both depend on WSL, and either can proceed when the other fails.
+
+Start Docker Desktop and complete any first-run prompts yourself. Then add `-SmokeTest` to the apply command to load the staged Hello World archive if needed and run it without pulling or container networking. Ubuntu is registered without first launch so you can create its Linux user when you open it.

@@ -14,6 +14,12 @@ The package can be carried on a USB drive or copied locally. If you want a deblo
 
 The first milestone is a working desktop app on the **Windows 11 26H2 Enterprise x64** VM used for the offline pilot. The app will use the installers we already staged. Testing other Windows 11 editions comes after the app works on this baseline.
 
+### Planned workflow features
+
+- **One approved restart when possible.** Finish every selected change that can safely run before reboot, then explain what is ready and offer **Restart now** or **Later**.
+- **Automatic resume after sign-in.** Reopen nav-win for the same account, verify completed steps, and continue the saved plan. If the bundle is missing, show how to reconnect it.
+- **Detailed installation progress.** Show overall progress, the current action, and each step's status. Make installer results, exit codes, skipped steps, and retry instructions easy to inspect.
+
 See [Project decisions](DECISIONS.md) for scope, architecture, and the proposed app catalog, and [Roadmap](ROADMAP.md) for milestones and acceptance criteria.
 
 ## Build and run the desktop app

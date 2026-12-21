@@ -22,7 +22,9 @@
 - **Detect before installing.** Show the installed version, architecture, and install scope where relevant. Reuse compatible installations by default. Offer an explicit upgrade when an older installation is already usable and the bundle contains a supported upgrade. Skip automatic downgrades and flag ambiguous installations for review.
 - **Suggest overrides for conflicting settings.** Show the current and proposed values before applying changes. Apply selected defaults to unset settings and preserve existing values unless the user accepts the suggested override. Show organization-enforced settings as blocked. Apply changes to the intended machine or user scope.
 - **Continue independent work.** If an item fails or is blocked, pause its dependents and continue other selected work. Show what succeeded, what needs a reboot, and what the user can retry. Preserve existing app data, including WSL distributions and PostgreSQL databases.
-- **Resume from saved progress.** Persist the selected plan and results locally. After a restart or interruption, verify the current state before retrying unfinished steps so completed work is reused. If the bundle is unavailable, pause any steps that require it and prompt the user to reconnect or locate it.
+- **Group restart-required changes.** Finish all eligible selected work before requesting a restart. Restart only after the user approves, and explain a further restart if a prerequisite prevented staging that work earlier.
+- **Resume from saved progress.** Persist the selected plan and per-step results locally. Relaunch nav-win at the same user's next sign-in after a requested reboot, verify completed work, and continue unfinished steps. If the bundle is unavailable, pause affected steps and prompt the user to reconnect or locate it.
+- **Show actionable progress.** Display overall progress, the current action, and per-step states. Show the package or setting involved, installer exit codes, failure details, and required user actions. Use an indeterminate indicator when an installer cannot report measurable progress.
 
 ## Initial app catalog
 

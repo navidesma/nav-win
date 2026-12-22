@@ -20,8 +20,14 @@
                     <Button x:Name="ApplyButton" Content="_Apply and verify"
                             Padding="14,7" MinHeight="34" Margin="8,0,0,0" Click="Apply_Click" />
                 </StackPanel>
-                <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"
-                           AutomationProperties.LiveSetting="Polite" />
+                <StackPanel>
+                    <TextBlock x:Name="Summary" TextWrapping="Wrap" VerticalAlignment="Center"
+                               AutomationProperties.LiveSetting="Polite" />
+                    <WrapPanel x:Name="RestartActions" Visibility="Collapsed" Margin="0,8,0,0">
+                        <Button Content="_Restart now" Padding="10,5" Click="Restart_Click" />
+                        <Button Content="_Later" Padding="10,5" Margin="8,0,0,0" Click="RestartLater_Click" />
+                    </WrapPanel>
+                </StackPanel>
             </DockPanel>
         </Border>
         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -37,6 +43,14 @@
                     <CheckBox x:Name="DockerChoice" Content="Docker Desktop" Margin="0,0,0,6"
                               Checked="Selection_Changed" Unchecked="Selection_Changed" />
                 </WrapPanel>
+                <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,0,0,16">
+                    <TextBlock x:Name="ProgressText" Margin="0,0,0,5" />
+                    <ProgressBar x:Name="OverallProgress" Height="8"
+                                 AutomationProperties.Name="Overall provisioning progress" />
+                    <ProgressBar x:Name="OperationProgress" Height="4" Margin="0,5,0,0"
+                                 Visibility="Collapsed" IsIndeterminate="True"
+                                 AutomationProperties.Name="Current operation progress" />
+                </StackPanel>
                 <ItemsControl x:Name="Packages">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>

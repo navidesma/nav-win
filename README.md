@@ -14,7 +14,7 @@ The package can be carried on a USB drive or copied locally. If you want a deblo
 
 The first milestone is a working desktop app on the **Windows 11 26H2 Enterprise x64** VM used for the offline pilot. The app will use the installers we already staged. Testing other Windows 11 editions comes after the app works on this baseline.
 
-### Planned workflow features
+### Desktop workflow
 
 - **One approved restart when possible.** Finish every selected change that can safely run before reboot, then explain what is ready and offer **Restart now** or **Later**.
 - **Automatic resume after sign-in.** Reopen nav-win for the same account, verify completed steps, and continue the saved plan. If the bundle is missing, show how to reconnect it.
@@ -33,8 +33,8 @@ dotnet build app/NavWin.csproj -c Release --source https://api.nuget.org/v3/inde
 Copy the contents of `app/bin/Release/net48` to the offline target, keeping the `pilot` and staged `pilot-x64` directories beside `nav-win.exe`. Open the app from the target administrator account.
 
 1. Select the components you want. **Preview** checks the installed apps and local files.
-2. Click **Apply and verify**. If Windows needs a restart, reboot, sign in to the same account, reopen nav-win, and click **Apply and verify** again. The app restores your selections and the runner reuses completed installs.
-3. Review the verification results. The runner checks WSL, boots Ubuntu, and runs the local Docker test image for the components you selected. If Docker Desktop needs first-run setup, open it, review any prompts, and wait for the engine to start before retrying.
+2. Click **Apply and verify**. The window shows overall progress, the current operation, and results for each step. If Windows needs a restart, choose **Restart now** or **Later**. Keep the app and its `pilot` folder at the same path so nav-win can reopen at your next sign-in after restarting. Use the same Windows account. If automatic launch is unavailable, open nav-win yourself to resume.
+3. Review the verification results. The runner checks WSL, boots Ubuntu, and runs the local Docker test image for the components you selected. If a payload is missing, reconnect the bundle and click **Apply and verify**. If Docker Desktop needs first-run setup, open it, review any prompts, and wait for the engine to start before retrying.
 
 ## Run the offline pilot
 

@@ -45,14 +45,19 @@ function Write-StepDetail([string]$message) {
 
 function Write-StepOutput {
     process {
-        if (!$structured) { $_ | Out-Host }
+        if ($structured) { $stepDetails.Add([string]$_) }
+        else { $_ | Out-Host }
     }
+}
+
+function Write-StepProgress([string]$status) {
+    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $status`t$stepName") }
 }
 
 function Get-VerifiedPayload($package) {
     $path = Join-Path $bundle $package.file
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "Missing payload: $path. Reconnect or locate the bundle and rerun."
+        throw [System.IO.FileNotFoundException]::new("Missing payload: $path. Reconnect the bundle and click Apply and verify.")
     }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $package.sha256) {
         throw "SHA-256 mismatch: $path"
@@ -70,17 +75,18 @@ function Get-FileVersion([string]$path) {
 
 function Get-ExitCode([string]$file, [string[]]$arguments) {
     $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+    Write-StepDetail "$(Split-Path -Leaf $file) returned exit code $($process.ExitCode)."
     if ($process.ExitCode -notin 0, 3010) {
         throw "$(Split-Path -Leaf $file) returned exit code $($process.ExitCode)."
     }
     return $process.ExitCode
 }
 
-function Set-RebootMarker {
+function Set-RebootMarker([string]$name) {
     if (!(Test-Path -LiteralPath $stateKey)) {
         New-Item -Path $stateKey -Force | Out-Null
     }
-    New-ItemProperty -Path $stateKey -Name RebootBoot -Value $boot -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $stateKey -Name $name -Value $boot -PropertyType String -Force | Out-Null
 }
 
 function Get-WslVersion {
@@ -123,12 +129,14 @@ function Invoke-WslStep {
         return 'Planned'
     }
 
-    Set-RebootMarker
+    Set-RebootMarker 'RebootBoot'
     if (!$version) {
+        Write-StepProgress 'Installing'
         $msi = Join-Path $env:SystemRoot 'System32\msiexec.exe'
         [void](Get-ExitCode $msi @('/i', ('"{0}"' -f $installer), '/qn', '/norestart'))
     }
     if ($feature -eq 'Disabled') {
+        Write-StepProgress 'Configuring'
         Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart -WarningAction SilentlyContinue | Out-Null
     }
     Write-StepDetail 'Restart Windows, sign in as the same user, and reopen nav-win.'
@@ -147,8 +155,10 @@ function Invoke-UbuntuStep {
         $path = Get-VerifiedPayload $packages.ubuntu
         if (!$Apply) { Write-StepDetail "Plan: install $name from the local image."; return 'Planned' }
         $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
+        Write-StepProgress 'Installing'
         & $wsl --install --from-file $path --no-launch | Write-StepOutput
         if ($LASTEXITCODE -ne 0) { throw "Ubuntu installation returned exit code $LASTEXITCODE." }
+        Write-StepDetail 'Ubuntu installation returned exit code 0.'
         $distro = Get-UbuntuRegistration
     } else {
         Write-StepDetail "Reusing $name for the current Windows user."
@@ -167,14 +177,22 @@ function Get-DockerDesktop {
 }
 
 function Invoke-DockerStep {
+    $marker = if (Test-Path -LiteralPath $stateKey) { (Get-ItemProperty -LiteralPath $stateKey).DockerRebootBoot }
+    if ($marker -eq $boot) {
+        Write-StepDetail 'Docker Desktop setup is staged and will finish after Windows restarts.'
+        return 'Restart'
+    }
+    if ($Apply -and $marker) { Remove-ItemProperty -Path $stateKey -Name DockerRebootBoot }
+
     $desktop = @(Get-DockerDesktop)
     if ($desktop.Count -eq 0) {
         $installer = Get-VerifiedPayload $packages.docker
         if (!$Apply) { Write-StepDetail 'Plan: install Docker Desktop for the current user.'; return 'Planned' }
+        Write-StepProgress 'Installing'
         $code = Get-ExitCode $installer @('install', '--quiet', '--user', '--backend=wsl-2', '--disable-analytics')
         if ($code -eq 3010) {
-            Set-RebootMarker
-            Write-StepDetail 'Restart Windows to finish Docker Desktop setup.'
+            Set-RebootMarker 'DockerRebootBoot'
+            Write-StepDetail 'Docker Desktop setup is staged and will finish after Windows restarts.'
             return 'Restart'
         }
         $desktop = @(Get-DockerDesktop)
@@ -240,16 +258,22 @@ function Invoke-UbuntuVerification {
     return 'Ready'
 }
 
-function Invoke-Step([string]$name, [scriptblock]$action) {
+function Invoke-Step([string]$stepName, [scriptblock]$action) {
     $stepDetails = [System.Collections.Generic.List[string]]::new()
-    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $name") }
-    try { return & $action } catch {
+    $status = if ($stepName.EndsWith(' verification') -or $stepName -eq 'Docker smoke test') { 'Verifying' } else { 'Checking' }
+    Write-StepProgress $status
+    try { $status = & $action } catch [System.IO.FileNotFoundException] {
+        Write-StepDetail $_.Exception.Message
+        $status = if ($ResultJson) { 'Action' } else { 'Failed' }
+    } catch {
         if ($structured) { $stepDetails.Add($_.Exception.Message) }
-        else { Write-Warning "${name}: $($_.Exception.Message)" }
-        return 'Failed'
+        else { Write-Warning "${stepName}: $($_.Exception.Message)" }
+        $status = 'Failed'
     } finally {
-        if ($structured) { $stepDetailsByName[$name] = $stepDetails.ToArray() }
+        if ($structured) { $stepDetailsByName[$stepName] = $stepDetails.ToArray() }
     }
+    Write-StepProgress $status
+    return $status
 }
 
 $mutex = [Threading.Mutex]::new($false, 'Global\nav-win-offline-pilot')
@@ -292,7 +316,10 @@ try {
     if ($structured) {
         $steps = foreach ($name in $result.Keys) {
             $details = if ($stepDetailsByName.ContainsKey($name)) { $stepDetailsByName[$name] }
-                elseif ($result[$name] -eq 'Blocked') { 'Waiting for WSL to be ready.' }
+                elseif ($result[$name] -eq 'Blocked' -and $result.WSL -eq 'Restart') {
+                    'Setup needs WSL after this restart. If its installer requests another restart, nav-win will show it after setup.'
+                }
+                elseif ($result[$name] -eq 'Blocked') { 'Resolve the WSL setup issue, then retry.' }
             [pscustomobject]@{
                 Name = $name
                 Status = $result[$name]

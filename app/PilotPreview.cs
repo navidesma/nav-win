@@ -18,15 +18,18 @@ namespace NavWin
         [DataMember]
         public bool RestartRequired { get; set; }
 
+        public string RestartSteps => string.Join(", ", Steps.Where(step => step.Status == "Restart").Select(step => step.Name));
+
         public string Summary
         {
             get
             {
                 if (RestartRequired)
-                    return "Restart Windows, then reopen nav-win and click Apply and verify.";
+                    return "Restart needed for " + RestartSteps +
+                        ". After signing in, reopen nav-win and click Apply and verify.";
                 if (Steps.Any(step => step.Status == "Failed" || step.Status == "Action"))
-                    return "Review the items that need attention, then retry.";
-                if (Steps.All(step => step.Status == "Ready"))
+                    return "Review the items that need attention, then click Apply and verify to retry.";
+                if (Steps.All(step => step.Status == "Ready" || step.Status == "Completed"))
                     return Steps.Any(step => step.Name.EndsWith(" verification", StringComparison.Ordinal))
                         ? "All selected components passed verification."
                         : "All selected components are ready.";
@@ -112,6 +115,9 @@ namespace NavWin
 
         public string Detail => string.Join(Environment.NewLine, Details ?? Array.Empty<string>());
 
+        public bool IsActive => Status == "Checking" || Status == "Installing" ||
+                                Status == "Configuring" || Status == "Verifying";
+
         public string StatusLabel
         {
             get
@@ -119,10 +125,16 @@ namespace NavWin
                 switch (Status)
                 {
                     case "Ready": return "Ready";
+                    case "Completed": return "Completed";
+                    case "Queued": return "Queued";
+                    case "Checking": return "Checking";
+                    case "Installing": return "Installing";
+                    case "Configuring": return "Configuring";
+                    case "Verifying": return "Verifying";
                     case "Planned": return "Changes planned";
-                    case "Restart": return "Restart needed";
-                    case "Blocked": return "Blocked";
-                    case "Failed": return "Needs attention";
+                    case "Restart": return "Awaiting restart";
+                    case "Blocked": return "Skipped";
+                    case "Failed": return "Failed";
                     case "Action": return "User action needed";
                     default: return "Unknown";
                 }

@@ -36,6 +36,16 @@ Copy the contents of `app/bin/Release/net48` to the offline target, keeping the 
 2. Click **Apply and verify**. The window shows overall progress, the current operation, and results for each step. If Windows needs a restart, choose **Restart now** or **Later**. Keep the app and its `pilot` folder at the same path so nav-win can reopen at your next sign-in after restarting. Use the same Windows account. If automatic launch is unavailable, open nav-win yourself to resume.
 3. Review the verification results. The runner checks WSL, boots Ubuntu, and runs the local Docker test image for the components you selected. If a payload is missing, reconnect the bundle and click **Apply and verify**. If Docker Desktop needs first-run setup, open it, review any prompts, and wait for the engine to start before retrying.
 
+### Configuration and profiles
+
+Open **Configuration and profiles** to select Windows settings and preferences for apps already installed. You can clear the component selection to configure the PC without running any installers. **Use preferences** previews the selected options, and **Apply and verify** asks you to confirm changes to existing settings.
+
+- To install and configure Git in one run, put the x64 Git installer listed in [the pilot manifest](pilot/packages.json) in `pilot-x64`, select **Git** under Components, and enter a Git name and email in **Configuration and profiles**. A working Git installation is reused.
+- For local VS Code packages and fonts, enter the folder containing the files. VS Code settings replacement keeps a backup beside the settings file. PostgreSQL PATH uses the installed folder containing `psql.exe`.
+- Chrome completes its default-browser choice in Windows Settings. Greenshot may need to be closed during the shortcut change. WSL opens a Linux console if the chosen account needs to be created.
+- Sandbox joins the same restart workflow as WSL. **Review automatic device encryption** opens Windows Settings for review. On a clean, unmanaged OS drive, nav-win applies and verifies the local startup policy from the [BitLocker recipe](DECISIONS.md#bitlocker-operating-system-drive-recipe). In the BitLocker console, type `BACKUP` to save a recovery password to a separate drive or `SKIP` to use the startup password alone.
+- Profiles store component choices, preference values, and paths to local files. Copy those files separately when moving a profile to another machine. BitLocker and Linux passwords are entered in their own consoles.
+
 ## Run the offline pilot
 
 The PowerShell pilot covers WSL 2, Ubuntu, and Docker Desktop and has been verified on Windows 11 26H2 Enterprise x64. Use a disposable VM with nested virtualization and 8 GB of guest RAM for Docker. Stage the files listed in [the pilot manifest](pilot/packages.json) in a folder named `pilot-x64` next to `pilot`, or supply their location with `-BundlePath`. Copy both folders to the target, disconnect it from the internet, and open Windows PowerShell as administrator from the account that will use Ubuntu and Docker.

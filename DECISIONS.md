@@ -45,20 +45,20 @@ The full catalog is the target inventory. Individual entries need offline valida
 - **Development:** Git name and email, WSL distro and Linux username, VS Code settings and local extension packages, and PostgreSQL’s installed `bin` directory on `PATH`.
 - **Desktop:** Chrome as an optional initial browser default with user control, Greenshot configured for region capture on Print Screen, and user-supplied font files.
 - **T3 Code:** Run its background user service and use the desktop app as the client. Prefer local-only access for the local setup. Validate both the service and desktop attachment on the chosen release.
-- **Windows features:** Offer Sandbox when supported. Keep TPM available for other Windows features. Offer control over automatic device encryption. For opt-in BitLocker, use a password as the only regular drive-unlock method, with no TPM-based protector. Back up the recovery key for emergency access.
+- **Windows features:** Offer Sandbox when supported. Keep TPM available for other Windows features. Offer control over automatic device encryption. For opt-in BitLocker, use a password as the only regular drive-unlock method, with no TPM-based protector. Offer a recovery password backup for emergency access and an explicit option to skip creating one when policy allows.
 - **Advanced options:** Offer UAC Never notify and unrestricted PowerShell scripts as explicit choices. Provisioning itself should work with standard UAC and PowerShell settings.
 - **Reusable profiles:** Save app choices and user preferences. Keep passwords, tokens, and recovery keys out of exported profiles.
 
 ## BitLocker operating-system drive recipe
 
-Use this sequence for the opt-in setup on an unencrypted Windows 10 or 11 operating-system drive. If the drive is already encrypted or has existing protectors, report its state for review before making changes.
+Use this sequence for the opt-in setup on an unencrypted Windows 10 or 11 operating-system drive. On an unmanaged PC, nav-win applies and verifies the local startup policy before opening interactive password setup. If the drive is already encrypted or has existing protectors, report its state for review before making changes.
 
 1. Under **Computer Configuration → Administrative Templates → Windows Components → BitLocker Drive Encryption → Operating System Drives**, enable **Require additional authentication at startup** and check **Allow BitLocker without a compatible TPM**. Set all four TPM options to **Allow** (TPM, startup PIN, startup key, and startup key with PIN). This is the configuration used to avoid the previously observed policy error `0x8031005B`. The recipe adds no TPM-based protector.
 2. Leave **Configure use of passwords for operating system drives** at **Not Configured** by default. Enable it if a minimum password length needs to be enforced. Enable the preboot keyboard input policy for slates only if the device requires it and preboot input has been verified.
 3. Refresh policy from an elevated shell with `gpupdate /force`.
 4. Add the startup password interactively with `manage-bde -protectors -add C: -password`. Use the detected operating-system drive if its letter differs.
-5. Add the recovery password with `manage-bde -protectors -add C: -RecoveryPassword`. Save the 48-digit recovery password outside the encrypted drive before proceeding. Keep both passwords out of saved plans, logs, and exports.
+5. For the `BACKUP` option, add a recovery password and save it outside the encrypted drive before proceeding. For `SKIP`, proceed with only the startup password if recovery is optional under the effective policy. Keep passwords out of saved plans, logs, and exports.
 6. Start encryption with `manage-bde -on C: -UsedSpaceOnly`. Used Space Only is the recipe for a clean drive. Surface full-drive encryption for review if the drive previously held sensitive data, since deleted data can remain in free space.
-7. On the test VM, verify that the startup password unlocks the drive after reboot, that protection is active, and that the configured protectors are the startup password and recovery password.
+7. On the test VM, verify that the startup password unlocks the drive after reboot, that protection is active, and that the configured protectors match the selected mode.
 
 References: [BitLocker policy settings](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/configure), [BitLocker operations guide](https://learn.microsoft.com/windows/security/operating-system-security/data-protection/bitlocker/operations-guide), [manage-bde on](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/manage-bde-on).

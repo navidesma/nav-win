@@ -40,9 +40,13 @@
                               Checked="Selection_Changed" Unchecked="Selection_Changed" />
                     <CheckBox x:Name="UbuntuChoice" Content="Ubuntu" Margin="0,0,22,6"
                               Checked="Selection_Changed" Unchecked="Selection_Changed" />
-                    <CheckBox x:Name="DockerChoice" Content="Docker Desktop" Margin="0,0,0,6"
+                    <CheckBox x:Name="DockerChoice" Content="Docker Desktop" Margin="0,0,22,6"
+                              Checked="Selection_Changed" Unchecked="Selection_Changed" />
+                    <CheckBox x:Name="GitChoice" Content="Git" Margin="0,0,0,6"
                               Checked="Selection_Changed" Unchecked="Selection_Changed" />
                 </WrapPanel>
+                <Button x:Name="ConfigurationButton" Content="_Configuration and profiles" HorizontalAlignment="Left"
+                        Padding="10,5" Margin="0,0,0,16" Click="Configuration_Click" />
                 <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,0,0,16">
                     <TextBlock x:Name="ProgressText" Margin="0,0,0,5" />
                     <ProgressBar x:Name="OverallProgress" Height="8"

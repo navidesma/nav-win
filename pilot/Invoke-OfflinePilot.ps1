@@ -8,8 +8,10 @@ param(
     [switch]$PreviewJson,
     [switch]$ResultJson,
     [switch]$Verify,
-    [ValidatePattern('^(WSL|Ubuntu|Docker)(,(WSL|Ubuntu|Docker))*$')]
-    [string]$Selected = 'WSL,Ubuntu,Docker'
+    [ValidatePattern('^(None|(WSL|Ubuntu|Docker|Git)(,(WSL|Ubuntu|Docker|Git))*)$')]
+    [string]$Selected = 'WSL,Ubuntu,Docker',
+    [switch]$ReadPreferences,
+    [switch]$ResumingPreferences
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +36,11 @@ if ($Verify -and !$Apply) { throw '-Verify requires -Apply.' }
 
 $structured = $PreviewJson -or $ResultJson
 $selection = $Selected.Split(',')
+$preferences = if ($ReadPreferences) {
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())) | ConvertFrom-Json
+}
+. (Join-Path $PSScriptRoot 'RecipeConfiguration.ps1')
+$configuration = Get-RecipeActions
 if ($SmokeTest -and 'Docker' -notin $selection) { throw '-SmokeTest requires Docker in the selection.' }
 $stepDetailsByName = @{}
 if ($structured) { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }
@@ -176,6 +183,38 @@ function Get-DockerDesktop {
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
 }
 
+function Invoke-GitStep {
+    $marker = if (Test-Path -LiteralPath $stateKey) { (Get-ItemProperty -LiteralPath $stateKey).GitRebootBoot }
+    if ($marker -eq $boot) {
+        Write-StepDetail 'Git setup is staged and will finish after Windows restarts.'
+        return 'Restart'
+    }
+    if ($Apply -and $marker) { Remove-ItemProperty -LiteralPath $stateKey -Name GitRebootBoot }
+    if (Find-GitExecutable) { return Invoke-GitVerification }
+
+    $installer = Get-VerifiedPayload $packages.git
+    Write-StepDetail "Git for Windows $($packages.git.version) ($($packages.git.architecture), all users) from the local bundle."
+    if (!$Apply) { return 'Planned' }
+    Write-StepProgress 'Installing'
+    $code = Get-ExitCode $installer $packages.git.arguments
+    if ($code -eq 3010) {
+        Set-RebootMarker 'GitRebootBoot'
+        Write-StepDetail 'Git setup is staged and will finish after Windows restarts.'
+        return 'Restart'
+    }
+    if (!(Find-GitExecutable)) { throw 'Git setup finished but git.exe was not found.' }
+    return 'Ready'
+}
+
+function Invoke-GitVerification {
+    $git = Find-GitExecutable
+    if (!$git) { throw 'Git could not be found after setup.' }
+    $version = Invoke-RecipeCommand $git @('--version')
+    if ($version -notmatch '^git version \d+\.\d+') { throw 'Git did not report a recognizable version.' }
+    Write-StepDetail "$version at $git"
+    return 'Ready'
+}
+
 function Invoke-DockerStep {
     $marker = if (Test-Path -LiteralPath $stateKey) { (Get-ItemProperty -LiteralPath $stateKey).DockerRebootBoot }
     if ($marker -eq $boot) {
@@ -260,7 +299,9 @@ function Invoke-UbuntuVerification {
 
 function Invoke-Step([string]$stepName, [scriptblock]$action) {
     $stepDetails = [System.Collections.Generic.List[string]]::new()
-    $status = if ($stepName.EndsWith(' verification') -or $stepName -eq 'Docker smoke test') { 'Verifying' } else { 'Checking' }
+    $status = if ($stepName.EndsWith(' verification') -or $stepName -eq 'Docker smoke test') { 'Verifying' }
+        elseif ($Apply -and $configuration.Contains($stepName)) { 'Configuring' }
+        else { 'Checking' }
     Write-StepProgress $status
     try { $status = & $action } catch [System.IO.FileNotFoundException] {
         Write-StepDetail $_.Exception.Message
@@ -283,7 +324,10 @@ try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'Another nav-win pilot run is active.' }
     }
-    $result = [ordered]@{ WSL = (Invoke-Step 'WSL' ${function:Invoke-WslStep}) }
+    $result = [ordered]@{}
+    if ($selection | Where-Object { $_ -in 'WSL', 'Ubuntu', 'Docker' }) {
+        $result.WSL = Invoke-Step 'WSL' ${function:Invoke-WslStep}
+    }
     if ($result.WSL -eq 'Planned' -and !$structured) {
         Write-Host 'Ubuntu and Docker depend on the WSL setup and restart.'
     }
@@ -295,10 +339,16 @@ try {
         $result.Docker = if ($result.WSL -in 'Ready', 'Planned') { Invoke-Step 'Docker' ${function:Invoke-DockerStep} }
             else { 'Blocked' }
     }
-    if ($Verify) {
-        $checks = [ordered]@{ WSL = ${function:Invoke-WslVerification} }
+    if ('Git' -in $selection) { $result.Git = Invoke-Step 'Git' ${function:Invoke-GitStep} }
+    foreach ($name in $configuration.Keys) {
+        $result[$name] = Invoke-Step $name $configuration[$name]
+    }
+    if ($Verify -and $Selected -ne 'None') {
+        $checks = [ordered]@{}
+        if ($result.Contains('WSL')) { $checks.WSL = ${function:Invoke-WslVerification} }
         if ('Ubuntu' -in $selection) { $checks.Ubuntu = ${function:Invoke-UbuntuVerification} }
         if ('Docker' -in $selection) { $checks.Docker = ${function:Invoke-DockerSmokeTest} }
+        if ('Git' -in $selection) { $checks.Git = ${function:Invoke-GitVerification} }
         foreach ($name in $checks.Keys) {
             $check = "$name verification"
             if ($result[$name] -eq 'Ready') { $result[$check] = Invoke-Step $check $checks[$name] }
@@ -313,6 +363,10 @@ try {
             $result['Docker smoke test'] = Invoke-Step 'Docker smoke test' ${function:Invoke-DockerSmokeTest}
         }
     }
+    if ($result.Count -eq 0) {
+        $result['Configuration'] = 'Blocked'
+        $stepDetailsByName['Configuration'] = @('Select a component or a configuration preference.')
+    }
     if ($structured) {
         $steps = foreach ($name in $result.Keys) {
             $details = if ($stepDetailsByName.ContainsKey($name)) { $stepDetailsByName[$name] }
@@ -324,6 +378,7 @@ try {
                 Name = $name
                 Status = $result[$name]
                 Details = @($details)
+                IsConfiguration = $configuration.Contains($name)
             }
         }
         [pscustomobject]@{ Steps = @($steps); RestartRequired = ($result.Values -contains 'Restart') } |

@@ -1,4 +1,13 @@
 {
+  "git": {
+    "version": "2.56.1.windows.2",
+    "file": "Git-2.56.1.2-64-bit.exe",
+    "source": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.exe",
+    "sha256": "4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f",
+    "architecture": "x64",
+    "scope": "machine",
+    "arguments": ["/ALLUSERS", "/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART", "/RESTARTEXITCODE=3010", "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS"]
+  },
   "wsl": {
     "version": "3.0.5",
     "minimumVersion": "2.4.10",

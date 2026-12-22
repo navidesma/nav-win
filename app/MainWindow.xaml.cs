@@ -15,6 +15,15 @@ namespace NavWin
             "nav-win", "pilot-selection.txt");
         private bool initialized;
         private bool applying;
+        private RecipePreferences preferences = new RecipePreferences();
+
+        private string ComponentSelection => string.Join(",", new[]
+        {
+            WslChoice.IsChecked == true ? "WSL" : null,
+            UbuntuChoice.IsChecked == true ? "Ubuntu" : null,
+            DockerChoice.IsChecked == true ? "Docker" : null,
+            GitChoice.IsChecked == true ? "Git" : null
+        }.Where(name => name != null));
 
         public MainWindow()
         {
@@ -25,6 +34,7 @@ namespace NavWin
                 try
                 {
                     var plan = SavedPlan.Read();
+                    preferences = plan?.Preferences ?? preferences;
                     bool pending = plan?.Result?.RestartRequired == true;
                     bool afterRestart = pending && plan.Boot != SavedPlan.CurrentBoot();
                     if (Environment.GetCommandLineArgs().Contains("--resume") && !afterRestart)
@@ -38,10 +48,11 @@ namespace NavWin
                     WslChoice.IsChecked = saved.Contains("WSL");
                     UbuntuChoice.IsChecked = saved.Contains("Ubuntu");
                     DockerChoice.IsChecked = saved.Contains("Docker");
+                    GitChoice.IsChecked = saved.Contains("Git");
                     initialized = true;
                     UpdateButtons();
                     if (afterRestart)
-                        await RunAsync(true);
+                        await RunAsync(true, true);
                     else if (pending)
                         ShowResult(plan.Result, true);
                     else
@@ -71,7 +82,24 @@ namespace NavWin
             bool needsWsl = UbuntuChoice.IsChecked == true || DockerChoice.IsChecked == true;
             if (needsWsl) WslChoice.IsChecked = true;
             WslChoice.IsEnabled = !needsWsl;
-            RefreshButton.IsEnabled = ApplyButton.IsEnabled = WslChoice.IsChecked == true;
+            RefreshButton.IsEnabled = ApplyButton.IsEnabled = true;
+        }
+
+        private async void Configuration_Click(object sender, RoutedEventArgs e)
+        {
+            var copy = preferences.Copy();
+            copy.Components = ComponentSelection;
+            var dialog = new RecipeWindow(copy) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            preferences = dialog.Preferences;
+            var components = (preferences.Components ?? ComponentSelection).Split(',');
+            UbuntuChoice.IsChecked = false;
+            DockerChoice.IsChecked = false;
+            WslChoice.IsChecked = components.Contains("WSL");
+            UbuntuChoice.IsChecked = components.Contains("Ubuntu");
+            DockerChoice.IsChecked = components.Contains("Docker");
+            GitChoice.IsChecked = components.Contains("Git");
+            await RunAsync(false);
         }
 
         private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(false);
@@ -117,37 +145,43 @@ namespace NavWin
             Summary.Text += " You can restart later from the Windows Start menu.";
         }
 
-        private async Task RunAsync(bool apply)
+        private async Task RunAsync(bool apply, bool resuming = false)
         {
-            string selection = string.Join(",", new[]
-            {
-                WslChoice.IsChecked == true ? "WSL" : null,
-                UbuntuChoice.IsChecked == true ? "Ubuntu" : null,
-                DockerChoice.IsChecked == true ? "Docker" : null
-            }.Where(name => name != null));
-            if (selection.Length == 0)
-            {
-                Summary.Text = "Select at least one component.";
-                return;
-            }
+            string selection = ComponentSelection;
+            if (selection.Length == 0) selection = "None";
 
             applying = apply;
             RestartActions.Visibility = Visibility.Collapsed;
             SelectionPanel.IsEnabled = false;
+            ConfigurationButton.IsEnabled = false;
             RefreshButton.IsEnabled = false;
             ApplyButton.IsEnabled = false;
             Summary.Text = apply ? "Starting installation and verification…" : "Checking this PC and the local bundle…";
             Packages.ItemsSource = null;
-            ProgressPanel.Visibility = apply ? Visibility.Visible : Visibility.Collapsed;
+            ProgressPanel.Visibility = Visibility.Collapsed;
             OperationProgress.Visibility = Visibility.Collapsed;
             try
             {
                 string boot = apply ? SavedPlan.CurrentBoot() : null;
-                if (apply) SaveSelection(selection);
-                var steps = selection.Split(',');
-                var progressRows = steps.Concat(steps.Select(step => step + " verification"))
-                    .Select(name => new PreviewStep { Name = name, Status = "Queued" }).ToArray();
-                if (apply) ShowProgress(progressRows);
+                var quiet = new Progress<string>(_ => { });
+                var preview = await PilotPreview.RunAsync(AppDomain.CurrentDomain.BaseDirectory, selection, false, quiet, preferences);
+                if (!apply)
+                {
+                    ShowResult(preview, false);
+                    return;
+                }
+                if (!resuming && preview.Steps.Any(step => step.IsConfiguration))
+                {
+                    ShowResult(preview, false);
+                    if (MessageBox.Show(this, "Apply the selected settings, including any replacements shown in the preview?",
+                        "Confirm configuration", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
+                }
+                SaveSelection(selection);
+                var progressRows = preview.Steps.Select(step => new PreviewStep { Name = step.Name, Status = "Queued" })
+                    .Concat(selection.Split(',').Where(name => name != "None")
+                        .Select(name => new PreviewStep { Name = name + " verification", Status = "Queued" })).ToArray();
+                ProgressPanel.Visibility = Visibility.Visible;
+                ShowProgress(progressRows);
                 var progress = new Progress<string>(message =>
                 {
                     var fields = message.Split(new[] { '\t' }, 2);
@@ -158,13 +192,13 @@ namespace NavWin
                     if (row.IsActive) Summary.Text = row.Name + " — " + row.StatusLabel;
                     ShowProgress(progressRows);
                 });
-                var result = await PilotPreview.RunAsync(AppDomain.CurrentDomain.BaseDirectory, selection, apply, progress);
+                var result = await PilotPreview.RunAsync(AppDomain.CurrentDomain.BaseDirectory, selection, true, progress, preferences, resuming);
                 ShowResult(result, apply);
                 if (apply)
                 {
                     try
                     {
-                        SavedPlan.Save(selection, boot, result);
+                        SavedPlan.Save(selection, boot, result, preferences);
                         SavedPlan.UpdateLogonTask(result.RestartRequired);
                         if (result.RestartRequired)
                             Summary.Text = "Restart needed for " + result.RestartSteps +
@@ -185,6 +219,7 @@ namespace NavWin
                 applying = false;
                 OperationProgress.Visibility = Visibility.Collapsed;
                 SelectionPanel.IsEnabled = true;
+                ConfigurationButton.IsEnabled = true;
                 UpdateButtons();
             }
         }

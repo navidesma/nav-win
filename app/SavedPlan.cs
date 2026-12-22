@@ -19,6 +19,7 @@ namespace NavWin
         [DataMember] public string Boot { get; set; }
         [DataMember] public string AppPath { get; set; }
         [DataMember] public PilotPreview Result { get; set; }
+        [DataMember] public RecipePreferences Preferences { get; set; }
 
         public static string CurrentBoot()
         {
@@ -44,14 +45,14 @@ namespace NavWin
             }
         }
 
-        public static void Save(string selection, string boot, PilotPreview result)
+        public static void Save(string selection, string boot, PilotPreview result, RecipePreferences preferences)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(PathName));
             string temporary = PathName + "." + Guid.NewGuid().ToString("N");
             try
             {
                 using (var file = File.Create(temporary))
-                    Serializer.WriteObject(file, new SavedPlan { Selection = selection, Boot = boot, AppPath = Executable, Result = result });
+                    Serializer.WriteObject(file, new SavedPlan { Selection = selection, Boot = boot, AppPath = Executable, Result = result, Preferences = preferences });
                 if (File.Exists(PathName)) File.Replace(temporary, PathName, null);
                 else File.Move(temporary, PathName);
             }

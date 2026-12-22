@@ -29,6 +29,9 @@ namespace NavWin
                         ". After signing in, reopen nav-win and click Apply and verify.";
                 if (Steps.Any(step => step.Status == "Failed" || step.Status == "Action"))
                     return "Review the items that need attention, then click Apply and verify to retry.";
+                if (Steps.All(step => step.Status == "Ready" || step.Status == "Completed" || step.Status == "Review") &&
+                    Steps.Any(step => step.Status == "Review"))
+                    return "Review device encryption in Windows Settings.";
                 if (Steps.All(step => step.Status == "Ready" || step.Status == "Completed"))
                     return Steps.Any(step => step.Name.EndsWith(" verification", StringComparison.Ordinal))
                         ? "All selected components passed verification."
@@ -37,7 +40,8 @@ namespace NavWin
             }
         }
 
-        public static async Task<PilotPreview> RunAsync(string appDirectory, string selection, bool apply, IProgress<string> progress)
+        public static async Task<PilotPreview> RunAsync(string appDirectory, string selection, bool apply,
+            IProgress<string> progress, RecipePreferences preferences, bool resuming = false)
         {
             string script = Path.Combine(appDirectory, "pilot", "Invoke-OfflinePilot.ps1");
             if (!File.Exists(script))
@@ -46,8 +50,9 @@ namespace NavWin
             var startInfo = new ProcessStartInfo
             {
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"" + script + "\" -Selected " + selection +
-                            (apply ? " -Apply -Verify -ResultJson" : " -PreviewJson"),
+                Arguments = "-NoProfile -STA -NonInteractive -ExecutionPolicy RemoteSigned -File \"" + script + "\" -Selected " + selection +
+                            (apply ? " -Apply -Verify -ResultJson" : " -PreviewJson") + " -ReadPreferences" +
+                            (resuming ? " -ResumingPreferences" : ""),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -60,9 +65,10 @@ namespace NavWin
 
             using (var process = Process.Start(startInfo))
             {
-                process.StandardInput.Close();
                 var output = process.StandardOutput.ReadToEndAsync();
                 var error = ReadErrorsAsync(process.StandardError, progress);
+                await process.StandardInput.WriteLineAsync(preferences.Encode()).ConfigureAwait(false);
+                process.StandardInput.Close();
                 await Task.WhenAll(output, error).ConfigureAwait(false);
                 process.WaitForExit();
 
@@ -113,6 +119,8 @@ namespace NavWin
         [DataMember(IsRequired = true)]
         public string[] Details { get; set; }
 
+        [DataMember] public bool IsConfiguration { get; set; }
+
         public string Detail => string.Join(Environment.NewLine, Details ?? Array.Empty<string>());
 
         public bool IsActive => Status == "Checking" || Status == "Installing" ||
@@ -132,6 +140,7 @@ namespace NavWin
                     case "Configuring": return "Configuring";
                     case "Verifying": return "Verifying";
                     case "Planned": return "Changes planned";
+                    case "Review": return "Review in Settings";
                     case "Restart": return "Awaiting restart";
                     case "Blocked": return "Skipped";
                     case "Failed": return "Failed";

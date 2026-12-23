@@ -522,13 +522,29 @@ function Invoke-T3CodeStep {
     $cached = (Test-Path -LiteralPath $server -PathType Leaf) -and
         (Test-Path -LiteralPath $sentinel -PathType Leaf) -and
         ([IO.File]::ReadAllText($sentinel).Trim() -eq $serverPackage.version)
-    $existing = Get-Command -Name @('t3.exe', 't3.cmd') -CommandType Application -ErrorAction SilentlyContinue |
+    $bin = if (![string]::IsNullOrWhiteSpace($env:T3CODE_INSTALL_BIN_DIR)) {
+        [IO.Path]::GetFullPath($env:T3CODE_INSTALL_BIN_DIR.Trim())
+    } else { Join-Path $env:USERPROFILE '.local\bin' }
+    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $existing = Get-Command -Name t3 -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
-    if ($existing) {
-        $version = Invoke-RecipeCommand $existing.Source @('--version') | Select-Object -First 1
-        if ($version -match '\d+\.\d+\.\d+' -and [version]$Matches[0] -gt [version]$serverPackage.version) {
-            $server = $existing.Source
+    $installCommand = $true
+    $launcher = Join-Path $bin 't3.cmd'
+    foreach ($candidate in @($existing.Source, $launcher) | Where-Object { $_ } | Select-Object -Unique) {
+        if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            $version = Invoke-RecipeCommand $candidate @('--version') | Select-Object -First 1
+        } catch {
+            Write-StepDetail "Could not reuse the T3 command at $candidate."
+            continue
+        }
+        if ($version -match '^t3 v(\d+\.\d+\.\d+)' -and [version]$Matches[1] -ge [version]$serverPackage.version) {
+            $server = $candidate
             $cached = $true
+            $installCommand = $false
+            $bin = Split-Path -Parent $server
+            Write-StepDetail "Reuse $version at $server."
+            break
         }
     }
     $archive = $null
@@ -537,12 +553,13 @@ function Invoke-T3CodeStep {
         Write-StepDetail "Stage the T3 Code $($serverPackage.version) server from the offline bundle."
     }
 
+    if ($installCommand) {
+        Write-StepDetail "Install the t3 shell command in $bin."
+    }
+    Write-StepDetail 'Enable the T3 Code background service and LAN access, and configure the desktop client to use the service.'
     $status = Invoke-BundledPackage 't3code' $packages.t3code
     if ($status -ne 'Ready') { return $status }
-    if (!$Apply -and $archive) {
-        Write-StepDetail 'Start the localhost service and configure desktop to use it.'
-        return 'Planned'
-    }
+    if (!$Apply) { return 'Planned' }
     if ($archive) {
         Write-StepProgress 'Installing'
         if (Test-Path -LiteralPath $versionPath) {
@@ -581,7 +598,14 @@ function Invoke-T3CodeStep {
             }
         }
     }
-    return Start-LocalT3Service $server
+    if ($installCommand) {
+        Invoke-RecipeCommand $server @('install') | Write-StepOutput
+    }
+    Add-RecipeUserPath $bin | Out-Null
+    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $command = Get-RecipeCommand @('t3') 'T3 Code'
+    Invoke-RecipeCommand $command @('--version') | Write-StepOutput
+    return Start-T3LanService $server
 }
 
 function Invoke-DockerSmokeTest {
@@ -683,7 +707,7 @@ try {
     if ('Codex' -in $selection) { $result.Codex = Invoke-Step 'Codex' ${function:Invoke-CodexStep} }
     if ('OpenCode' -in $selection) { $result.OpenCode = Invoke-Step 'OpenCode' ${function:Invoke-OpenCodeStep} }
     if ('Greenshot' -in $selection) { $result.Greenshot = Invoke-Step 'Greenshot' ${function:Invoke-GreenshotStep} }
-    if ('T3Code' -in $selection) { $result['T3 Code'] = Invoke-Step 'T3 Code' ${function:Invoke-T3CodeStep} }
+    $result['T3 Code'] = Invoke-Step 'T3 Code' ${function:Invoke-T3CodeStep}
     if ('Sandbox' -in $selection) {
         $result['Windows Sandbox'] = Invoke-Step 'Windows Sandbox' ${function:Enable-RecipeSandbox}
     }

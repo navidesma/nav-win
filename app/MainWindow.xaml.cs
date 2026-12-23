@@ -44,7 +44,14 @@ namespace NavWin
                 {
                     if (package.Key.Any(character => !char.IsLetterOrDigit(character)))
                         throw new InvalidDataException("Invalid package identifier in the bundle.");
-                    var choice = new CheckBox { Content = package.Value.Name, Margin = new Thickness(0, 0, 22, 6) };
+                    bool required = package.Key.Equals("T3Code", StringComparison.OrdinalIgnoreCase);
+                    var choice = new CheckBox
+                    {
+                        Content = required ? package.Value.Name + " (required)" : package.Value.Name,
+                        IsEnabled = !required,
+                        IsChecked = required,
+                        Margin = new Thickness(0, 0, 22, 6)
+                    };
                     choice.Checked += Selection_Changed;
                     choice.Unchecked += Selection_Changed;
                     componentChoices.Add(package.Key, choice);
@@ -58,7 +65,7 @@ namespace NavWin
             var selected = new HashSet<string>(selections, StringComparer.OrdinalIgnoreCase);
             if (selected.Contains("Ubuntu") || selected.Contains("Docker")) selected.Add("WSL");
             foreach (var choice in componentChoices)
-                choice.Value.IsChecked = selected.Contains(choice.Key);
+                choice.Value.IsChecked = !choice.Value.IsEnabled || selected.Contains(choice.Key);
         }
 
         public MainWindow()

@@ -28,7 +28,6 @@
                 <Label Content="Folder of fonts (.ttf or .otf)" Target="{Binding ElementName=Fonts}" />
                 <TextBox x:Name="Fonts" Text="{Binding Fonts}" />
                 <CheckBox Content="Choose Chrome as the default browser" IsChecked="{Binding Chrome}" Margin="0,15,0,5" />
-                <CheckBox Content="Start the T3 Code user service on localhost" IsChecked="{Binding T3Code}" Margin="0,0,0,5" />
                 <CheckBox Content="Enable Windows Sandbox" IsChecked="{Binding Sandbox}" Margin="0,0,0,5" />
                 <CheckBox Content="Review automatic device encryption" IsChecked="{Binding DeviceEncryption}" Margin="0,0,0,5" />
                 <CheckBox Content="Set up BitLocker with a startup password" IsChecked="{Binding BitLocker}" Margin="0,0,0,5" />

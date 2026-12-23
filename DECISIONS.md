@@ -44,7 +44,7 @@ The full catalog is the target inventory. Individual entries need offline valida
 
 - **Development:** Git name and email, WSL distro and Linux username, and VS Code settings and local extension packages. The PostgreSQL installation step adds its detected `bin` directory to the current user's `PATH` automatically.
 - **Desktop:** Chrome as an optional initial browser default with user control, and user-supplied font files. The Greenshot installation step enables startup at sign-in and assigns Print Screen to region capture.
-- **T3 Code:** Run its background user service and use the desktop app as the client. Prefer local-only access for the local setup. Validate both the service and desktop attachment on the chosen release.
+- **T3 Code:** Always install the desktop app and shell command, enable the background user service with `t3 up --lan`, and allow incoming local-subnet connections through Windows Firewall. The desktop app uses the service, and remote clients pair with a code.
 - **Windows features:** Offer Sandbox when supported. Keep TPM available for other Windows features. Offer control over automatic device encryption. For opt-in BitLocker, use a password as the only regular drive-unlock method, with no TPM-based protector. Offer a recovery password backup for emergency access and an explicit option to skip creating one when policy allows.
 - **Advanced options:** Offer UAC Never notify and unrestricted PowerShell scripts as explicit choices. Provisioning itself should work with standard UAC and PowerShell settings.
 - **Reusable profiles:** Save app choices and user preferences. Keep passwords, tokens, and recovery keys out of exported profiles.

@@ -38,7 +38,9 @@ The builder verifies the staged installers and puts the app and its verified pay
 
 **Codex CLI (online)** and **OpenCode CLI (online)** require internet access when installing. Codex uses OpenAI's standalone PowerShell installer. OpenCode uses npm and enables its required postinstall script for that install. If npm is missing, nav-win installs Node.js from the local bundle first.
 
-The bundle includes the Visual C++ Redistributable for OBS Studio and .NET Desktop Runtime 10 for HandBrake. Selecting **T3 Code** installs the desktop client and prepares its bundled localhost background service. nav-win configures the service's scheduled task to run with highest privileges for the provisioned account and sets `localEnvironmentEnabled` to `false` in the user's T3 desktop settings.
+The bundle includes the Visual C++ Redistributable for OBS Studio and .NET Desktop Runtime 10 for HandBrake.
+
+Every provisioning run sets up **T3 Code**, including the desktop client, the `t3` shell command, and the background service. If provisioning adds `t3` to your user `PATH`, sign out and back in to refresh it for new apps. nav-win runs `t3 up --lan --yes` and allows inbound TCP to the service from the local subnet through Windows Firewall. Connect from another device using a T3 pairing code. The service task runs with highest privileges for the provisioned account, and the desktop client uses the service.
 
 ### Configuration and profiles
 

@@ -10,7 +10,6 @@ function Get-RecipeActions {
     if ($preferences.VsCodeExtensions) { $actions['VS Code extensions'] = { Install-CodeExtensions } }
     if ($preferences.Fonts) { $actions['User fonts'] = { Install-UserFonts } }
     if ($preferences.Chrome) { $actions['Chrome default browser'] = { Set-ChromeDefault } }
-    if ($preferences.T3Code -and 'T3Code' -notin $selection) { $actions['T3 Code local service'] = { Start-LocalT3Service } }
     if ($preferences.Sandbox -and 'Sandbox' -notin $selection) { $actions['Windows Sandbox'] = { Enable-RecipeSandbox } }
     if ($preferences.DeviceEncryption) { $actions['Device encryption settings'] = { Open-DeviceEncryption } }
     if ($preferences.BitLocker) { $actions['BitLocker startup password'] = { Start-RecipeBitLocker } }
@@ -287,14 +286,14 @@ function Write-T3SettingsFile([string]$path, [string]$content) {
     $temporary = Join-Path $folder ([guid]::NewGuid().ToString() + '.tmp')
     try {
         [IO.File]::WriteAllText($temporary, $content)
-        if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary, $path, $null) }
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary, $path, [NullString]::Value) }
         else { [IO.File]::Move($temporary, $path) }
     } finally {
         if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
     }
 }
 
-function Set-T3ServiceTaskElevation([string]$taskName) {
+function Set-T3ServiceTaskElevation([string]$taskName, [bool]$restart) {
     $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
     $changed = $task.Principal.RunLevel -ne 'Highest'
     if ($changed) {
@@ -303,21 +302,43 @@ function Set-T3ServiceTaskElevation([string]$taskName) {
         $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
     }
     if ($task.Principal.RunLevel -ne 'Highest') { throw 'T3 Code service task elevation could not be verified.' }
-    if ($changed -and $task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task -ErrorAction Stop }
-    if ($changed -or $task.State -ne 'Running') {
+    if (($changed -or $restart) -and $task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task -ErrorAction Stop }
+    if ($changed -or $restart -or $task.State -ne 'Running') {
         Start-ScheduledTask -InputObject $task -ErrorAction Stop
+    }
+    return $task
+}
+
+function Set-T3LanFirewallRule($task) {
+    $action = $task.Actions | Select-Object -First 1
+    $program = $action.Execute
+    # T3 wraps the service executable in conhost.exe on Windows.
+    if ($action.Arguments -match '^--headless\s+"([^"]+\.exe)"\s+') { $program = $Matches[1] }
+    if (!$program -or !(Test-Path -LiteralPath $program -PathType Leaf)) {
+        throw 'Could not identify the T3 service executable for the Windows Firewall rule.'
+    }
+    $rule = @{
+        Name = "nav-win-$($task.TaskName)-lan"
+        Direction = 'Inbound'
+        Action = 'Allow'
+        Enabled = 'True'
+        Profile = 'Any'
+        Protocol = 'TCP'
+        Program = $program
+        RemoteAddress = 'LocalSubnet'
+    }
+    if (Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue) {
+        Set-NetFirewallRule @rule -ErrorAction Stop | Out-Null
+    } else {
+        New-NetFirewallRule @rule -DisplayName 'nav-win T3 Code local network' -ErrorAction Stop | Out-Null
     }
 }
 
-function Start-LocalT3Service([string]$cli) {
-    if (!$cli) { $cli = Get-RecipeCommand @('t3.exe', 't3.cmd') 'T3 Code' }
+function Start-T3LanService([string]$cli) {
     $homePath = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
     $file = Join-Path $homePath 'service.env'
     $settings = if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::ReadAllText($file) } else { '' }
-    $loopback = '(?m)^\s*(?:export\s+)?T3CODE_HOST\s*=.*$'
-    $existingHost = [regex]::Matches($settings, $loopback) | ForEach-Object { $_.Value.Trim() }
-    if ($existingHost) { Write-StepDetail "Current host setting: $($existingHost -join ', ')." }
-    Write-StepDetail "Proposed: run the T3 Code user service on localhost using $cli."
+    $hostOverride = '(?m)^[ \t]*(?:export[ \t]+)?T3CODE_HOST[ \t]*=[^\r\n]*(?:\r?\n|$)'
     $desktopFile = Join-Path $env:USERPROFILE '.t3\userdata\desktop-settings.json'
     $desktopSettings = if (Test-Path -LiteralPath $desktopFile -PathType Leaf) {
         [IO.File]::ReadAllText($desktopFile) | ConvertFrom-Json
@@ -325,20 +346,22 @@ function Start-LocalT3Service([string]$cli) {
     if ($desktopSettings -isnot [pscustomobject]) { throw 'T3 Code desktop settings must contain a JSON object.' }
     Write-StepDetail 'Set localEnvironmentEnabled to false so the desktop client uses the server.'
     Write-StepDetail 'Configure the T3 Code service task to run with highest privileges for this Windows account.'
-    if (!$Apply) { return 'Planned' }
-    if (@($existingHost).Count -ne 1 -or $existingHost -ne 'T3CODE_HOST=127.0.0.1') {
-        $new = [regex]::Replace($settings, $loopback, '').TrimEnd()
-        Write-T3SettingsFile $file ($new + [Environment]::NewLine + 'T3CODE_HOST=127.0.0.1' + [Environment]::NewLine)
+    $removedHost = $settings -match $hostOverride
+    if ($removedHost) { Write-T3SettingsFile $file ([regex]::Replace($settings, $hostOverride, '')) }
+
+    Invoke-RecipeCommand $cli @('up', '--lan', '--yes') | Write-StepOutput
+    $status = (Invoke-RecipeCommand $cli @('status', '--json')) -join [Environment]::NewLine | ConvertFrom-Json
+    if (!$status.service.installed -or $status.service.otherBaseDir -or
+        $status.lan.enabled -ne $true -or $null -ne $status.lan.hostOverride) {
+        throw 'T3 Code did not confirm an installed service with LAN access enabled.'
     }
+    $task = Set-T3ServiceTaskElevation "t3code-$env:USERDOMAIN-$env:USERNAME" $removedHost
+    Set-T3LanFirewallRule $task
     if ($desktopSettings.localEnvironmentEnabled -isnot [bool] -or $desktopSettings.localEnvironmentEnabled) {
         $desktopSettings | Add-Member -NotePropertyName localEnvironmentEnabled -NotePropertyValue $false -Force
         Write-T3SettingsFile $desktopFile ($desktopSettings | ConvertTo-Json -Depth 100)
     }
-    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-    Invoke-RecipeCommand $cli @('service', 'install') | Out-Null
-    Set-T3ServiceTaskElevation "t3code-$env:USERDOMAIN-$env:USERNAME"
-    Invoke-RecipeCommand $cli @('service', 'status') | Out-Null
-    Write-StepDetail 'Verified the T3 Code service task uses highest privileges. Reopen the desktop client to use the updated setting.'
+    Write-StepDetail 'Verified LAN access is enabled and allowed through Windows Firewall from the local subnet. Reopen the desktop client to use the updated setting.'
     return 'Ready'
 }
 

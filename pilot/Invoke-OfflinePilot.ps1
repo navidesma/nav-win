@@ -388,7 +388,7 @@ try {
     }
     if ($result.Values -contains 'Failed') { exit 1 }
     if ($result.Values -contains 'Restart') { exit 3010 }
-    if ($result.Values -contains 'Action') { exit 2 }
+    if ($result.Values -contains 'Action' -or $result.Values -contains 'BitLockerSetup') { exit 2 }
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()

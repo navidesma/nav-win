@@ -1,0 +1,30 @@
+<Window x:Class="NavWin.BitLockerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="BitLocker setup" Width="540" SizeToContent="Height"
+        ResizeMode="NoResize" WindowStartupLocation="CenterOwner">
+    <StackPanel Margin="20">
+        <TextBlock Text="Startup policy verified. Setup encrypts used space on the Windows drive and checks startup unlock at the next restart."
+                   TextWrapping="Wrap" Margin="0,0,0,12" />
+        <StackPanel x:Name="SetupFields">
+            <Label Content="_Startup password" Target="{Binding ElementName=Password}" />
+            <PasswordBox x:Name="Password" />
+            <Label Content="_Confirm startup password" Target="{Binding ElementName=Confirmation}" />
+            <PasswordBox x:Name="Confirmation" />
+            <RadioButton x:Name="SaveRecovery" Content="Save a recovery password" IsChecked="True" Margin="0,12,0,4" />
+            <Label Content="_Existing folder on a separate local drive" Target="{Binding ElementName=BackupFolder}"
+                   IsEnabled="{Binding IsChecked, ElementName=SaveRecovery}" />
+            <TextBox x:Name="BackupFolder" IsEnabled="{Binding IsChecked, ElementName=SaveRecovery}" />
+            <RadioButton Content="Use only the startup password" Margin="0,8,0,0" />
+            <TextBlock Text="Without a recovery password, you may lose access if you forget the startup password or Windows requires recovery."
+                       TextWrapping="Wrap" Margin="0,4,0,0" />
+        </StackPanel>
+        <TextBlock x:Name="DriveStatus" TextWrapping="Wrap" Margin="0,12,0,0" />
+        <TextBlock x:Name="SetupStatus" TextWrapping="Wrap" Margin="0,6,0,12" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="RefreshStatus" Content="Refresh status" Click="Refresh_Click" Padding="12,4" Margin="0,0,8,0" />
+            <Button x:Name="EnableEncryption" Content="Enable BitLocker" Click="Enable_Click" Padding="12,4" Margin="0,0,8,0" />
+            <Button x:Name="CloseButton" Content="Close" IsCancel="True" Padding="12,4" />
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -56,8 +56,8 @@ Use this sequence for the opt-in setup on an unencrypted Windows 10 or 11 operat
 1. Under **Computer Configuration → Administrative Templates → Windows Components → BitLocker Drive Encryption → Operating System Drives**, enable **Require additional authentication at startup** and check **Allow BitLocker without a compatible TPM**. Set all four TPM options to **Allow** (TPM, startup PIN, startup key, and startup key with PIN). This is the configuration used to avoid the previously observed policy error `0x8031005B`. The recipe adds no TPM-based protector.
 2. Leave **Configure use of passwords for operating system drives** at **Not Configured** by default. Enable it if a minimum password length needs to be enforced. Enable the preboot keyboard input policy for slates only if the device requires it and preboot input has been verified.
 3. Refresh policy from an elevated shell with `gpupdate /force`.
-4. Add the startup password interactively with `manage-bde -protectors -add C: -password`. Use the detected operating-system drive if its letter differs.
-5. For the `BACKUP` option, add a recovery password and save it outside the encrypted drive before proceeding. For `SKIP`, proceed with only the startup password if recovery is optional under the effective policy. Keep passwords out of saved plans, logs, and exports.
+4. Collect and confirm the startup password in the wizard, then configure the detected operating-system drive.
+5. If the user chooses a recovery password, add it and save it to a separate local drive before enabling encryption. The password-only option is available when recovery is optional under the effective policy. Keep passwords out of saved plans, logs, and exports.
 6. Start encryption with `manage-bde -on C: -UsedSpaceOnly`. Used Space Only is the recipe for a clean drive. Surface full-drive encryption for review if the drive previously held sensitive data, since deleted data can remain in free space.
 7. On the test VM, verify that the startup password unlocks the drive after reboot, that protection is active, and that the configured protectors match the selected mode.
 

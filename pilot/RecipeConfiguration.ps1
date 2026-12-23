@@ -368,12 +368,8 @@ function Start-RecipeBitLocker {
         Write-StepDetail 'Finish the pending Windows restart before starting interactive encryption setup.'
         return 'Action'
     }
-    if (!$ResumingPreferences) {
-        $script = Join-Path $PSScriptRoot 'Initialize-PasswordBitLocker.ps1'
-        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        Start-Process $powershell -ArgumentList @('-NoProfile', '-NoExit', '-ExecutionPolicy', 'RemoteSigned', '-File', ('"{0}"' -f $script))
-    }
-    return 'Action'
+    Write-StepDetail 'Continue in the nav-win BitLocker wizard.'
+    return 'BitLockerSetup'
 }
 
 function Set-RecipeUac {

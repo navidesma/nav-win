@@ -27,7 +27,7 @@ namespace NavWin
                 if (RestartRequired)
                     return "Restart needed for " + RestartSteps +
                         ". After signing in, reopen nav-win and click Apply and verify.";
-                if (Steps.Any(step => step.Status == "Failed" || step.Status == "Action"))
+                if (Steps.Any(step => step.Status == "Failed" || step.Status == "Action" || step.Status == "BitLockerSetup"))
                     return "Review the items that need attention, then click Apply and verify to retry.";
                 if (Steps.All(step => step.Status == "Ready" || step.Status == "Completed" || step.Status == "Review") &&
                     Steps.Any(step => step.Status == "Review"))
@@ -144,6 +144,7 @@ namespace NavWin
                     case "Restart": return "Awaiting restart";
                     case "Blocked": return "Skipped";
                     case "Failed": return "Failed";
+                    case "BitLockerSetup": return "Setup available";
                     case "Action": return "User action needed";
                     default: return "Unknown";
                 }

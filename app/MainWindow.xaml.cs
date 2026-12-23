@@ -209,6 +209,22 @@ namespace NavWin
                         Summary.Text += " Could not update automatic resume. " + error.Message;
                     }
                 }
+                int bitLockerIndex = Array.FindIndex(result.Steps, step => step.Status == "BitLockerSetup");
+                if (!result.RestartRequired && bitLockerIndex >= 0)
+                {
+                    var wizard = new BitLockerWindow { Owner = this };
+                    wizard.ShowDialog();
+                    if (wizard.SetupSubmitted)
+                    {
+                        var current = await PilotPreview.RunAsync(AppDomain.CurrentDomain.BaseDirectory, selection, false, quiet, preferences);
+                        var bitLocker = current.Steps.FirstOrDefault(step => step.Name == result.Steps[bitLockerIndex].Name);
+                        if (bitLocker != null)
+                        {
+                            result.Steps[bitLockerIndex] = bitLocker;
+                            ShowResult(result, true);
+                        }
+                    }
+                }
             }
             catch (Exception error) when (IsRunError(error))
             {

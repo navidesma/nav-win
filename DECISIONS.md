@@ -5,7 +5,7 @@
 - **The recipe is the product.** nav-win packages an opinionated starting point for developers and power users and lets users customize it.
 - **Provision after sign-in.** Users run nav-win on an existing Windows installation. ISO generation, Windows Setup, account creation, and debloating are outside the product scope. Windows Update, Defender, Secure Boot, and ordinary activation behavior remain in place.
 - **Provision one local administrator.** The offline target has one user, signed in with their own administrator account. Apply all per-user settings and installs to that account.
-- **Prepare online, provision offline.** Everything selected for an offline run must already be in the package or available as a compatible Windows component. The builder should surface missing payloads before export. Cloud authentication, hosted AI inference, and similar connected features can be set up separately.
+- **Prepare online, provision offline.** Everything selected for an offline run must already be in the package or available as a compatible Windows component. The builder should surface missing payloads before export. Codex CLI and OpenCode CLI are optional online installs, using OpenAI's standalone PowerShell installer and npm respectively. Cloud authentication and hosted AI inference can be set up separately.
 - **Release the recipe and builder first.** A public prebuilt bundle is a separate distribution decision. For local builds, acquire installers from official sources or let users supply them. Use terms still apply. Any public binary bundle needs clearance for its exact contents.
 - **Use stock Windows as the baseline.** Recommend WinUtil’s Win11 Creator for users who want debloating before provisioning. Review WinUtil’s install recipes as a possible source of reusable metadata and flags. Offline execution should be able to launch verified local installers directly.
 
@@ -32,7 +32,7 @@ The full catalog is the target inventory. Individual entries need offline valida
 
 | Area | Packages |
 |---|---|
-| Development and runtimes | Git, Visual Studio Code, Python, Node.js, Eclipse Temurin, PostgreSQL for Windows |
+| Development and runtimes | Git, Visual Studio Code, Python 3.15.3 (Windows x64), Node.js, Oracle JDK 24.0.2 (Windows x64), PostgreSQL for Windows |
 | Virtualization and containers | WSL 2, Ubuntu as the initial WSL distro, Docker Desktop, Windows Sandbox where supported |
 | AI tools | Codex CLI, OpenCode CLI, T3 Code |
 | Browsers and editors | Google Chrome, Mozilla Firefox, Notepad++ |
@@ -42,8 +42,8 @@ The full catalog is the target inventory. Individual entries need offline valida
 
 ## Recipe preferences
 
-- **Development:** Git name and email, WSL distro and Linux username, VS Code settings and local extension packages, and PostgreSQL’s installed `bin` directory on `PATH`.
-- **Desktop:** Chrome as an optional initial browser default with user control, Greenshot configured for region capture on Print Screen, and user-supplied font files.
+- **Development:** Git name and email, WSL distro and Linux username, and VS Code settings and local extension packages. The PostgreSQL installation step adds its detected `bin` directory to the current user's `PATH` automatically.
+- **Desktop:** Chrome as an optional initial browser default with user control, and user-supplied font files. The Greenshot installation step enables startup at sign-in and assigns Print Screen to region capture.
 - **T3 Code:** Run its background user service and use the desktop app as the client. Prefer local-only access for the local setup. Validate both the service and desktop attachment on the chosen release.
 - **Windows features:** Offer Sandbox when supported. Keep TPM available for other Windows features. Offer control over automatic device encryption. For opt-in BitLocker, use a password as the only regular drive-unlock method, with no TPM-based protector. Offer a recovery password backup for emergency access and an explicit option to skip creating one when policy allows.
 - **Advanced options:** Offer UAC Never notify and unrestricted PowerShell scripts as explicit choices. Provisioning itself should work with standard UAC and PowerShell settings.

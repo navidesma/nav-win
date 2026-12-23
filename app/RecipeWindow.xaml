@@ -25,12 +25,9 @@
                 <TextBox x:Name="VsCodeSettings" Text="{Binding VsCodeSettings}" />
                 <Label Content="Folder of VS Code extension packages (.vsix)" Target="{Binding ElementName=VsCodeExtensions}" />
                 <TextBox x:Name="VsCodeExtensions" Text="{Binding VsCodeExtensions}" />
-                <Label Content="PostgreSQL bin folder" Target="{Binding ElementName=PostgreSqlBin}" />
-                <TextBox x:Name="PostgreSqlBin" Text="{Binding PostgreSqlBin}" />
                 <Label Content="Folder of fonts (.ttf or .otf)" Target="{Binding ElementName=Fonts}" />
                 <TextBox x:Name="Fonts" Text="{Binding Fonts}" />
                 <CheckBox Content="Choose Chrome as the default browser" IsChecked="{Binding Chrome}" Margin="0,15,0,5" />
-                <CheckBox Content="Use Print Screen for Greenshot region capture" IsChecked="{Binding Greenshot}" Margin="0,0,0,5" />
                 <CheckBox Content="Start the T3 Code user service on localhost" IsChecked="{Binding T3Code}" Margin="0,0,0,5" />
                 <CheckBox Content="Enable Windows Sandbox" IsChecked="{Binding Sandbox}" Margin="0,0,0,5" />
                 <CheckBox Content="Review automatic device encryption" IsChecked="{Binding DeviceEncryption}" Margin="0,0,0,5" />

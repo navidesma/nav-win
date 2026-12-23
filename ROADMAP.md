@@ -6,6 +6,10 @@ On the disconnected Windows 11 26H2 Enterprise x64 VM, the runner installed WSL 
 
 The pilot ran on build 26300.9974 with Hyper-V nested virtualization and 8 GB of guest startup RAM for Docker. Docker Engine 29.10.2 was tested after the user accepted Docker Desktop's first-run agreement.
 
+The expanded bundle passed deployment and repeat runs on the disconnected Windows 11 26H2 Enterprise Hyper-V pilot. After the WSL and Windows Sandbox feature reboot, the runner reported all 31 offline component, prerequisite, and verification steps ready. The repeat reused the installed apps and ran the bundled Docker image with pulling and networking disabled. Windows Sandbox opened its desktop offline after falling back to Classic Windows Sandbox. Explorer launched Greenshot at sign-in, and Print Screen opened region capture. T3 returned HTTP 200 on loopback with the service task set to `Highest` and `localEnvironmentEnabled` set to `false`. The online pass installed and ran Codex 0.180.0 and OpenCode 2.6.7. BitLocker was outside this run.
+
+The PostgreSQL-only retest restored the `8GB ram and password set` checkpoint and installed PostgreSQL 18.7 offline. The service ran, `psql` resolved through the single user PATH entry, and an authenticated localhost query returned `1`. The retest reused the credential saved before setup.
+
 ## 1. Make the desktop app work
 
 - The first WPF window opens and uses the runner's read-only preview. Verified the compiled preview and window startup on the disconnected, configured Enterprise VM. The executable embeds the administrator manifest.
@@ -17,14 +21,14 @@ The pilot ran on build 26300.9974 with Hyper-V nested virtualization and 8 GB of
 - The WPF BitLocker wizard is implemented and tested on the offline Windows 11 Enterprise VM (`nav-win-pilot`). The Release build passed with zero warnings and errors. The scripts parsed and both mocked setup branches passed. Separate clean guest baselines were used for each live setup path, with an empty disposable `E:` NTFS recovery drive. The BitLocker-only runner applied and verified all six startup policy values (`gpupdate` exit code 0). The live app opened the wizard after Apply and verify, showed the verified-policy notice, initial status, setup choices and restart guidance, and disabled setup controls after success. Both password fields are masked PasswordBox controls. A compiled-wizard integration probe rejected mismatched entries, displayed the matching-password message, left `SetupSubmitted` false and made no drive changes. A manual visual check of the mismatch message remains pending.
   - Recovery backup: both the script-based and interactive wizard tests saved one matching recovery file on `E:` while the OS drive was fully decrypted, before encryption began. Exactly `Password` and `RecoveryPassword` protectors were configured. The startup password unlocked the preboot prompt, Windows booted, encryption reached 100% and protection was On. Repeat Apply and verify reported Completed with the same protector IDs and matching backup.
   - Password only: both the script-based and interactive wizard tests configured only `Password` and created no recovery file. The preboot password unlock and Windows boot succeeded, encryption reached 100% and protection was On. Repeat Apply and verify reported Completed and the script-based test verified the protector ID was unchanged.
-  - While encryption is in progress after a restart, the preview can temporarily report that the existing protectors require manual review. Repeat Apply and verify after encryption completes. Both verified guest states were preserved as checkpoints. The running offline VM is fully encrypted with protection On in recovery-backup mode.
+  - While encryption is in progress after a restart, the preview can temporarily report that the existing protectors require manual review. Repeat Apply and verify after encryption completes. Both verified guest states were preserved as checkpoints.
 - Test the app on the same disconnected Enterprise VM. From a clean checkpoint, complete one install, apply the setting, and resume after reboot. Run it again to verify that it reuses installed apps and preserves existing data.
 
 ## 2. Add the rest of the recipe
 
-- Add the apps and settings from [Project decisions](DECISIONS.md) to the working app. Verify each local installer or configuration change as it is added.
+- The app exposes the full package catalog from [Project decisions](DECISIONS.md). The expanded pilot above records installation and repeat-run results.
 - Check the existing-install and settings-conflict cases that matter for each item. Include supported upgrades, PostgreSQL with existing data, T3 Code's service, Sandbox availability, and Print Screen already assigned to another app.
-- Add the bundle creator so users can collect verified installers on a connected PC and take the complete package offline.
+- The [bundle builder](Build-OfflineBundle.ps1) verifies staged installers against the manifest and copies them into a portable folder.
 
 ## 3. Expand compatibility and publish
 

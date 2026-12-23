@@ -14,10 +14,8 @@ namespace NavWin
         [DataMember] public string LinuxUser { get; set; }
         [DataMember] public string VsCodeSettings { get; set; }
         [DataMember] public string VsCodeExtensions { get; set; }
-        [DataMember] public string PostgreSqlBin { get; set; }
         [DataMember] public string Fonts { get; set; }
         [DataMember] public bool Chrome { get; set; }
-        [DataMember] public bool Greenshot { get; set; }
         [DataMember] public bool T3Code { get; set; }
         [DataMember] public bool Sandbox { get; set; }
         [DataMember] public bool DeviceEncryption { get; set; }

@@ -8,12 +8,10 @@ function Get-RecipeActions {
     if ($preferences.LinuxUser) { $actions['Default Linux user'] = { Set-WslPreference -User } }
     if ($preferences.VsCodeSettings) { $actions['VS Code settings'] = { Set-CodeSettings } }
     if ($preferences.VsCodeExtensions) { $actions['VS Code extensions'] = { Install-CodeExtensions } }
-    if ($preferences.PostgreSqlBin) { $actions['PostgreSQL on PATH'] = { Add-PostgreSqlPath } }
     if ($preferences.Fonts) { $actions['User fonts'] = { Install-UserFonts } }
     if ($preferences.Chrome) { $actions['Chrome default browser'] = { Set-ChromeDefault } }
-    if ($preferences.Greenshot) { $actions['Greenshot Print Screen'] = { Set-GreenshotHotkey } }
-    if ($preferences.T3Code) { $actions['T3 Code local service'] = { Start-LocalT3Service } }
-    if ($preferences.Sandbox) { $actions['Windows Sandbox'] = { Enable-RecipeSandbox } }
+    if ($preferences.T3Code -and 'T3Code' -notin $selection) { $actions['T3 Code local service'] = { Start-LocalT3Service } }
+    if ($preferences.Sandbox -and 'Sandbox' -notin $selection) { $actions['Windows Sandbox'] = { Enable-RecipeSandbox } }
     if ($preferences.DeviceEncryption) { $actions['Device encryption settings'] = { Open-DeviceEncryption } }
     if ($preferences.BitLocker) { $actions['BitLocker startup password'] = { Start-RecipeBitLocker } }
     if ($preferences.Uac) { $actions['UAC notifications'] = { Set-RecipeUac } }
@@ -149,37 +147,31 @@ function Set-CodeSettings {
 }
 
 function Install-CodeExtensions {
-    $cli = Get-RecipeCommand 'code.cmd' 'Visual Studio Code'
     $folder = Get-LocalRecipePath $preferences.VsCodeExtensions 'Container'
-    $packages = @(Get-ChildItem -LiteralPath $folder -Filter '*.vsix' -File)
-    if (!$packages.Count) { throw [IO.FileNotFoundException]::new("No VSIX files were found in $folder.") }
-    foreach ($package in $packages) { Write-StepDetail "Local extension package: $($package.Name)" }
+    $extensions = @(Get-ChildItem -LiteralPath $folder -Filter '*.vsix' -File)
+    if (!$extensions.Count) { throw [IO.FileNotFoundException]::new("No VSIX files were found in $folder.") }
+    foreach ($extension in $extensions) { Write-StepDetail "Local extension package: $($extension.Name)" }
+    $codeStatus = $result['Visual Studio Code']
+    if ($codeStatus -eq 'Planned') {
+        Write-StepDetail 'Apply extension packages after Visual Studio Code installs.'
+        return 'Planned'
+    }
+    if ($codeStatus -and $codeStatus -ne 'Ready') {
+        Write-StepDetail 'Waiting for Visual Studio Code setup.'
+        return 'Blocked'
+    }
+    $registered = Get-RegisteredPackage $packages.vscode
+    $cli = if ($registered.InstallLocation) {
+        $candidate = Join-Path $registered.InstallLocation 'bin\code.cmd'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
+    }
+    if (!$cli) { $cli = Get-RecipeCommand 'code.cmd' 'Visual Studio Code' }
     if (!$Apply) { return 'Planned' }
-    foreach ($package in $packages) {
-        if ($package.FullName -match '[%!"&|<>^()\r\n]') { throw 'Use a VSIX path without command-shell metacharacters.' }
-        Invoke-RecipeCommand $cli @('--install-extension', $package.FullName) | Out-Null
+    foreach ($extension in $extensions) {
+        if ($extension.FullName -match '[%!"&|<>^()\r\n]') { throw 'Use a VSIX path without command-shell metacharacters.' }
+        Invoke-RecipeCommand $cli @('--install-extension', $extension.FullName) | Out-Null
     }
     return 'Ready'
-}
-
-function Add-PostgreSqlPath {
-    $folder = Get-LocalRecipePath $preferences.PostgreSqlBin 'Container'
-    if (!(Test-Path -LiteralPath (Join-Path $folder 'psql.exe') -PathType Leaf) -or $folder.Contains(';')) {
-        throw 'Select the installed PostgreSQL bin folder containing psql.exe.'
-    }
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $Apply)
-    if (!$key -and $Apply) { $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment') }
-    try {
-        $old = if ($key) { [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { '' }
-        $items = $old.Split(';') | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') }
-        if ($folder.TrimEnd('\') -in $items) { Write-StepDetail "Already on user PATH: $folder"; return 'Ready' }
-        Write-StepDetail "Append to user PATH: $folder. Existing entries will be kept."
-        if (!$Apply) { return 'Planned' }
-        $new = @($old.TrimEnd(';'), $folder) | Where-Object { $_ }
-        $key.SetValue('Path', ($new -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
-        Write-StepDetail 'Sign out and sign in to refresh PATH in new apps.'
-        return 'Ready'
-    } finally { if ($key) { $key.Dispose() } }
 }
 
 function Install-UserFonts {
@@ -227,49 +219,98 @@ function Set-ChromeDefault {
     return 'Action'
 }
 
-function Set-GreenshotHotkey {
-    $ini = Join-Path $env:APPDATA 'Greenshot\greenshot.ini'
-    if (!(Test-Path -LiteralPath $ini -PathType Leaf)) {
-        throw [IO.FileNotFoundException]::new('Start Greenshot once to create its user preferences, then exit it and retry.')
-    }
+function Set-GreenshotPreferences([string]$executable) {
+    $folder = Join-Path $env:APPDATA 'Greenshot'
+    $ini = Join-Path $folder 'greenshot.ini'
     $keyboard = 'HKCU:\Control Panel\Keyboard'
     $snipping = (Get-ItemProperty -LiteralPath $keyboard -Name PrintScreenKeyForSnippingEnabled -ErrorAction SilentlyContinue).PrintScreenKeyForSnippingEnabled
-    $region = Select-String -LiteralPath $ini -Pattern '^RegionHotkey=(.*)$' | Select-Object -First 1
-    Write-StepDetail "Current Greenshot setting: $($region.Line). Proposed: RegionHotkey=PrintScreen."
-    if ($snipping -eq 0 -and $region.Line -eq 'RegionHotkey=PrintScreen') { return 'Ready' }
-    if ($snipping -ne 0) { Write-StepDetail 'Windows Snipping Tool will release the Print Screen shortcut.' }
-    if (!$Apply) { return 'Planned' }
-    if (Get-Process -Name Greenshot -ErrorAction SilentlyContinue) {
-        Write-StepDetail 'Exit Greenshot from the notification area, then retry.'
-        return 'Action'
-    }
+    $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $startupApproval = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+    $startup = '"{0}"' -f $executable
+    $currentStartup = (Get-ItemProperty -LiteralPath $runKey -Name Greenshot -ErrorAction SilentlyContinue).Greenshot
+    $approval = (Get-ItemProperty -LiteralPath $startupApproval -Name Greenshot -ErrorAction SilentlyContinue).Greenshot
     if (!('NavWin.RecipeHotkey' -as [type])) {
         Add-Type -Namespace NavWin -Name RecipeHotkey -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
 public static extern bool RegisterHotKey(System.IntPtr window, int id, uint modifiers, uint key);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool UnregisterHotKey(System.IntPtr window, int id);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetPrivateProfileString(string section, string key, string defaultValue, System.Text.StringBuilder value, uint size, string file);
 [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)]
 public static extern bool WritePrivateProfileString(string section, string key, string value, string file);
 '@
     }
-    if ($snipping -eq 0) {
+    $value = [Text.StringBuilder]::new(256)
+    [void][NavWin.RecipeHotkey]::GetPrivateProfileString('Core', 'RegionHotkey', '', $value, $value.Capacity, $ini)
+    $region = $value.ToString()
+    $startupDisabled = $approval -and $approval[0] -in 3, 7
+    Write-StepDetail 'Greenshot will start at Windows sign-in and use Print Screen for region capture.'
+    if ($currentStartup -eq $startup -and !$startupDisabled -and $snipping -eq 0 -and $region -eq 'PrintScreen') { return 'Ready' }
+    if (!$Apply) { return 'Planned' }
+
+    if ($currentStartup -ne $startup) {
+        if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+        New-ItemProperty -LiteralPath $runKey -Name Greenshot -PropertyType String -Value $startup -Force | Out-Null
+    }
+    if ($startupDisabled) { Remove-ItemProperty -LiteralPath $startupApproval -Name Greenshot }
+
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $running = Get-Process -Name Greenshot -ErrorAction SilentlyContinue | Where-Object SessionId -EQ $sessionId
+    if ($region -ne 'PrintScreen' -and $running) {
+        Write-StepDetail 'Greenshot is running with a different shortcut. Exit it from the notification area, then retry.'
+        return 'Action'
+    }
+    if ($snipping -eq 0 -and !$running) {
         if (![NavWin.RecipeHotkey]::RegisterHotKey([IntPtr]::Zero, 1, 0, 0x2c)) {
             Write-StepDetail 'Print Screen is in use. Release the shortcut in the other app and retry.'
             return 'Action'
         }
         [void][NavWin.RecipeHotkey]::UnregisterHotKey([IntPtr]::Zero, 1)
     }
-    if (![NavWin.RecipeHotkey]::WritePrivateProfileString('Core', 'RegionHotkey', 'PrintScreen', $ini)) {
-        throw 'Greenshot preferences could not be saved.'
+    if ($region -ne 'PrintScreen') {
+        [IO.Directory]::CreateDirectory($folder) | Out-Null
+        if (![NavWin.RecipeHotkey]::WritePrivateProfileString('Core', 'RegionHotkey', 'PrintScreen', $ini)) {
+            throw 'Greenshot preferences could not be saved.'
+        }
     }
-    New-ItemProperty -LiteralPath $keyboard -Name PrintScreenKeyForSnippingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
-    Write-StepDetail 'Open Greenshot and press Print Screen to verify region capture. Sign out and back in if Windows still holds the shortcut.'
-    return 'Action'
+    if ($snipping -ne 0) {
+        New-ItemProperty -LiteralPath $keyboard -Name PrintScreenKeyForSnippingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
+        Write-StepDetail 'Print Screen will switch from Windows Snipping Tool to Greenshot at the next sign-in.'
+    }
+    return 'Ready'
 }
 
-function Start-LocalT3Service {
-    $cli = Get-RecipeCommand @('t3.exe', 't3.cmd') 'T3 Code'
+function Write-T3SettingsFile([string]$path, [string]$content) {
+    $folder = Split-Path -Parent $path
+    [IO.Directory]::CreateDirectory($folder) | Out-Null
+    $temporary = Join-Path $folder ([guid]::NewGuid().ToString() + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporary, $content)
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($temporary, $path, $null) }
+        else { [IO.File]::Move($temporary, $path) }
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
+function Set-T3ServiceTaskElevation([string]$taskName) {
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
+    $changed = $task.Principal.RunLevel -ne 'Highest'
+    if ($changed) {
+        $task.Principal.RunLevel = 'Highest'
+        Set-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
+        $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
+    }
+    if ($task.Principal.RunLevel -ne 'Highest') { throw 'T3 Code service task elevation could not be verified.' }
+    if ($changed -and $task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task -ErrorAction Stop }
+    if ($changed -or $task.State -ne 'Running') {
+        Start-ScheduledTask -InputObject $task -ErrorAction Stop
+    }
+}
+
+function Start-LocalT3Service([string]$cli) {
+    if (!$cli) { $cli = Get-RecipeCommand @('t3.exe', 't3.cmd') 'T3 Code' }
     $homePath = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
     $file = Join-Path $homePath 'service.env'
     $settings = if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::ReadAllText($file) } else { '' }
@@ -277,23 +318,28 @@ function Start-LocalT3Service {
     $existingHost = [regex]::Matches($settings, $loopback) | ForEach-Object { $_.Value.Trim() }
     if ($existingHost) { Write-StepDetail "Current host setting: $($existingHost -join ', ')." }
     Write-StepDetail "Proposed: run the T3 Code user service on localhost using $cli."
-    Write-StepDetail 'Open the desktop client and verify that it attaches to the local service.'
+    $desktopFile = Join-Path $env:USERPROFILE '.t3\userdata\desktop-settings.json'
+    $desktopSettings = if (Test-Path -LiteralPath $desktopFile -PathType Leaf) {
+        [IO.File]::ReadAllText($desktopFile) | ConvertFrom-Json
+    } else { [pscustomobject]@{} }
+    if ($desktopSettings -isnot [pscustomobject]) { throw 'T3 Code desktop settings must contain a JSON object.' }
+    Write-StepDetail 'Set localEnvironmentEnabled to false so the desktop client uses the server.'
+    Write-StepDetail 'Configure the T3 Code service task to run with highest privileges for this Windows account.'
     if (!$Apply) { return 'Planned' }
     if (@($existingHost).Count -ne 1 -or $existingHost -ne 'T3CODE_HOST=127.0.0.1') {
-        [IO.Directory]::CreateDirectory($homePath) | Out-Null
         $new = [regex]::Replace($settings, $loopback, '').TrimEnd()
-        $temporary = Join-Path $homePath ([guid]::NewGuid().ToString() + '.tmp')
-        try {
-            [IO.File]::WriteAllText($temporary, $new + [Environment]::NewLine + 'T3CODE_HOST=127.0.0.1' + [Environment]::NewLine)
-            if ([IO.File]::Exists($file)) { [IO.File]::Replace($temporary, $file, $null) }
-            else { [IO.File]::Move($temporary, $file) }
-        } finally {
-            if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
-        }
+        Write-T3SettingsFile $file ($new + [Environment]::NewLine + 'T3CODE_HOST=127.0.0.1' + [Environment]::NewLine)
     }
+    if ($desktopSettings.localEnvironmentEnabled -isnot [bool] -or $desktopSettings.localEnvironmentEnabled) {
+        $desktopSettings | Add-Member -NotePropertyName localEnvironmentEnabled -NotePropertyValue $false -Force
+        Write-T3SettingsFile $desktopFile ($desktopSettings | ConvertTo-Json -Depth 100)
+    }
+    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     Invoke-RecipeCommand $cli @('service', 'install') | Out-Null
+    Set-T3ServiceTaskElevation "t3code-$env:USERDOMAIN-$env:USERNAME"
     Invoke-RecipeCommand $cli @('service', 'status') | Out-Null
-    return 'Action'
+    Write-StepDetail 'Verified the T3 Code service task uses highest privileges. Reopen the desktop client to use the updated setting.'
+    return 'Ready'
 }
 
 function Enable-RecipeSandbox {

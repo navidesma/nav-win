@@ -1,10 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace NavWin
 {
@@ -16,14 +20,46 @@ namespace NavWin
         private bool initialized;
         private bool applying;
         private RecipePreferences preferences = new RecipePreferences();
+        private readonly Dictionary<string, CheckBox> componentChoices =
+            new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
 
-        private string ComponentSelection => string.Join(",", new[]
+        private string ComponentSelection => string.Join(",", componentChoices
+            .Where(component => component.Value.IsChecked == true).Select(component => component.Key));
+
+        [DataContract]
+        private sealed class PackageEntry
         {
-            WslChoice.IsChecked == true ? "WSL" : null,
-            UbuntuChoice.IsChecked == true ? "Ubuntu" : null,
-            DockerChoice.IsChecked == true ? "Docker" : null,
-            GitChoice.IsChecked == true ? "Git" : null
-        }.Where(name => name != null));
+            [DataMember(Name = "name")] public string Name { get; set; }
+        }
+
+        private void LoadComponentChoices()
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pilot", "packages.json");
+            var serializer = new DataContractJsonSerializer(typeof(Dictionary<string, PackageEntry>),
+                new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true });
+            using (var stream = File.OpenRead(path))
+            {
+                var packages = (Dictionary<string, PackageEntry>)serializer.ReadObject(stream);
+                foreach (var package in packages.Where(package => !string.IsNullOrEmpty(package.Value?.Name)))
+                {
+                    if (package.Key.Any(character => !char.IsLetterOrDigit(character)))
+                        throw new InvalidDataException("Invalid package identifier in the bundle.");
+                    var choice = new CheckBox { Content = package.Value.Name, Margin = new Thickness(0, 0, 22, 6) };
+                    choice.Checked += Selection_Changed;
+                    choice.Unchecked += Selection_Changed;
+                    componentChoices.Add(package.Key, choice);
+                    SelectionPanel.Children.Add(choice);
+                }
+            }
+        }
+
+        private void SetComponentChoices(IEnumerable<string> selections)
+        {
+            var selected = new HashSet<string>(selections, StringComparer.OrdinalIgnoreCase);
+            if (selected.Contains("Ubuntu") || selected.Contains("Docker")) selected.Add("WSL");
+            foreach (var choice in componentChoices)
+                choice.Value.IsChecked = selected.Contains(choice.Key);
+        }
 
         public MainWindow()
         {
@@ -33,6 +69,7 @@ namespace NavWin
                 if (initialized) return;
                 try
                 {
+                    LoadComponentChoices();
                     var plan = SavedPlan.Read();
                     preferences = plan?.Preferences ?? preferences;
                     bool pending = plan?.Result?.RestartRequired == true;
@@ -44,11 +81,8 @@ namespace NavWin
                     }
                     var saved = pending ? plan.Selection.Split(',') : File.Exists(SelectionFile)
                         ? File.ReadAllText(SelectionFile).Split(',')
-                        : new[] { "WSL", "Ubuntu", "Docker" };
-                    WslChoice.IsChecked = saved.Contains("WSL");
-                    UbuntuChoice.IsChecked = saved.Contains("Ubuntu");
-                    DockerChoice.IsChecked = saved.Contains("Docker");
-                    GitChoice.IsChecked = saved.Contains("Git");
+                        : new[] { "WSL", "Ubuntu", "Docker", "PostgreSQL" };
+                    SetComponentChoices(saved);
                     initialized = true;
                     UpdateButtons();
                     if (afterRestart)
@@ -58,7 +92,7 @@ namespace NavWin
                     else
                         await RunAsync(false);
                 }
-                catch (Exception error) when (IsRunError(error))
+                catch (Exception error) when (IsRunError(error) || error is SerializationException)
                 {
                     initialized = true;
                     UpdateButtons();
@@ -79,9 +113,14 @@ namespace NavWin
 
         private void UpdateButtons()
         {
-            bool needsWsl = UbuntuChoice.IsChecked == true || DockerChoice.IsChecked == true;
-            if (needsWsl) WslChoice.IsChecked = true;
-            WslChoice.IsEnabled = !needsWsl;
+            if (componentChoices.TryGetValue("wsl", out var wsl) &&
+                componentChoices.TryGetValue("ubuntu", out var ubuntu) &&
+                componentChoices.TryGetValue("docker", out var docker))
+            {
+                bool needsWsl = ubuntu.IsChecked == true || docker.IsChecked == true;
+                if (needsWsl) wsl.IsChecked = true;
+                wsl.IsEnabled = !needsWsl;
+            }
             RefreshButton.IsEnabled = ApplyButton.IsEnabled = true;
         }
 
@@ -92,13 +131,10 @@ namespace NavWin
             var dialog = new RecipeWindow(copy) { Owner = this };
             if (dialog.ShowDialog() != true) return;
             preferences = dialog.Preferences;
-            var components = (preferences.Components ?? ComponentSelection).Split(',');
-            UbuntuChoice.IsChecked = false;
-            DockerChoice.IsChecked = false;
-            WslChoice.IsChecked = components.Contains("WSL");
-            UbuntuChoice.IsChecked = components.Contains("Ubuntu");
-            DockerChoice.IsChecked = components.Contains("Docker");
-            GitChoice.IsChecked = components.Contains("Git");
+            initialized = false;
+            SetComponentChoices((preferences.Components ?? ComponentSelection).Split(','));
+            initialized = true;
+            UpdateButtons();
             await RunAsync(false);
         }
 

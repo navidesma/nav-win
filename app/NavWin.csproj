@@ -7,8 +7,10 @@
     <AssemblyName>nav-win</AssemblyName>
     <RootNamespace>NavWin</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\nav-win.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\nav-win.ico" />
     <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Management" />
     <Reference Include="System.Security" />

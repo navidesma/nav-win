@@ -10,17 +10,12 @@ namespace NavWin
     {
         [DataMember] public string GitName { get; set; }
         [DataMember] public string GitEmail { get; set; }
-        [DataMember] public string Distribution { get; set; }
-        [DataMember] public string LinuxUser { get; set; }
-        [DataMember] public string VsCodeSettings { get; set; }
-        [DataMember] public string VsCodeExtensions { get; set; }
-        [DataMember] public string Fonts { get; set; }
-        [DataMember] public bool Chrome { get; set; }
-        [DataMember] public bool Sandbox { get; set; }
+        [DataMember] public bool Chrome { get; set; } = true;
+        [DataMember] public bool Sandbox { get; set; } = true;
         [DataMember] public bool DeviceEncryption { get; set; }
         [DataMember] public bool BitLocker { get; set; }
-        [DataMember] public bool Uac { get; set; }
-        [DataMember] public bool PowerShell { get; set; }
+        [DataMember] public bool Uac { get; set; } = true;
+        [DataMember] public bool PowerShell { get; set; } = true;
         [DataMember] public string Components { get; set; }
         public RecipePreferences Copy() => (RecipePreferences)MemberwiseClone();
 

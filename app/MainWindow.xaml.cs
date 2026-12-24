@@ -9,6 +9,9 @@ using System.Runtime.Serialization.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
 
 namespace NavWin
 {
@@ -19,9 +22,16 @@ namespace NavWin
             "nav-win", "pilot-selection.txt");
         private bool initialized;
         private bool applying;
+        private bool busy;
+        private readonly TaskbarIcon taskbarIcon = new TaskbarIcon();
         private RecipePreferences preferences = new RecipePreferences();
+        private enum WizardPage { Apps, Configuration, Install }
+        private WizardPage page;
         private readonly Dictionary<string, CheckBox> componentChoices =
             new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TextBlock> appStatusLabels =
+            new Dictionary<string, TextBlock>(StringComparer.OrdinalIgnoreCase);
+        private static string AppDirectory => AppDomain.CurrentDomain.BaseDirectory;
 
         private string ComponentSelection => string.Join(",", componentChoices
             .Where(component => component.Value.IsChecked == true).Select(component => component.Key));
@@ -34,88 +44,157 @@ namespace NavWin
 
         private void LoadComponentChoices()
         {
-            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pilot", "packages.json");
+            string path = Path.Combine(AppDirectory, "pilot", "packages.json");
             var serializer = new DataContractJsonSerializer(typeof(Dictionary<string, PackageEntry>),
                 new DataContractJsonSerializerSettings { UseSimpleDictionaryFormat = true });
             using (var stream = File.OpenRead(path))
             {
                 var packages = (Dictionary<string, PackageEntry>)serializer.ReadObject(stream);
-                foreach (var package in packages.Where(package => !string.IsNullOrEmpty(package.Value?.Name)))
+                if (packages == null || !packages.Values.Any(package => !string.IsNullOrEmpty(package?.Name)))
+                    throw new InvalidDataException("The bundle does not list any apps.");
+                foreach (var package in packages.Where(package => !string.IsNullOrEmpty(package.Value?.Name) &&
+                    !package.Key.Equals("sandbox", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(package => package.Key.Equals("postgresql", StringComparison.OrdinalIgnoreCase)))
                 {
                     if (package.Key.Any(character => !char.IsLetterOrDigit(character)))
                         throw new InvalidDataException("Invalid package identifier in the bundle.");
-                    bool required = package.Key.Equals("T3Code", StringComparison.OrdinalIgnoreCase);
+                    var icon = new Image
+                    {
+                        Source = LoadAppIcon(package.Key),
+                        Width = 32, Height = 32, Margin = new Thickness(0, 0, 11, 0)
+                    };
+                    DockPanel.SetDock(icon, Dock.Left);
+                    var status = new TextBlock
+                    {
+                        Text = "Checking installation", FontSize = 12,
+                        Foreground = Brushes.DimGray, TextWrapping = TextWrapping.Wrap
+                    };
+                    var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                    labels.Children.Add(new TextBlock
+                    {
+                        Text = package.Value.Name, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
+                    });
+                    labels.Children.Add(status);
+                    var content = new DockPanel();
+                    content.Children.Add(icon);
+                    content.Children.Add(labels);
                     var choice = new CheckBox
                     {
-                        Content = required ? package.Value.Name + " (required)" : package.Value.Name,
-                        IsEnabled = !required,
-                        IsChecked = required,
-                        Margin = new Thickness(0, 0, 22, 6)
+                        Content = content,
+                        Style = (Style)FindResource("AppChoice")
                     };
+                    System.Windows.Automation.AutomationProperties.SetName(choice, package.Value.Name);
                     choice.Checked += Selection_Changed;
                     choice.Unchecked += Selection_Changed;
                     componentChoices.Add(package.Key, choice);
+                    appStatusLabels.Add(package.Key, status);
                     SelectionPanel.Children.Add(choice);
                 }
             }
         }
 
+        private ImageSource LoadAppIcon(string id)
+        {
+            try { return new BitmapImage(new Uri("pack://application:,,,/Assets/Apps/" + id.ToLowerInvariant() + ".png")); }
+            catch (IOException) { return Icon; }
+        }
+
         private void SetComponentChoices(IEnumerable<string> selections)
         {
             var selected = new HashSet<string>(selections, StringComparer.OrdinalIgnoreCase);
-            if (selected.Contains("Ubuntu") || selected.Contains("Docker")) selected.Add("WSL");
-            foreach (var choice in componentChoices)
-                choice.Value.IsChecked = !choice.Value.IsEnabled || selected.Contains(choice.Key);
+            bool wasInitialized = initialized;
+            initialized = false;
+            try
+            {
+                foreach (var choice in componentChoices)
+                    choice.Value.IsChecked = selected.Contains(choice.Key);
+            }
+            finally { initialized = wasInitialized; }
         }
 
         public MainWindow()
         {
             InitializeComponent();
+            ShowPage(WizardPage.Apps);
             Loaded += async (_, __) =>
             {
                 if (initialized) return;
                 try
                 {
                     LoadComponentChoices();
-                    var plan = SavedPlan.Read();
+                    SavedPlan plan = null;
+                    string stateError = null;
+                    bool pending = false;
+                    bool afterRestart = false;
+                    try
+                    {
+                        plan = SavedPlan.Read();
+                        pending = plan?.Result?.RestartRequired == true;
+                        if (pending && (string.IsNullOrEmpty(plan.Selection) || plan.Result.Steps == null))
+                            throw new InvalidDataException("The pending plan is incomplete.");
+                        afterRestart = pending && plan.Boot != SavedPlan.CurrentBoot();
+                    }
+                    catch (Exception error) when (IsRunError(error))
+                    {
+                        stateError = "Could not load the saved plan. " + error.Message;
+                        plan = null;
+                        pending = false;
+                    }
                     preferences = plan?.Preferences ?? preferences;
-                    bool pending = plan?.Result?.RestartRequired == true;
-                    bool afterRestart = pending && plan.Boot != SavedPlan.CurrentBoot();
-                    if (Environment.GetCommandLineArgs().Contains("--resume") && !afterRestart)
+                    ConfigurationPage.DataContext = preferences;
+                    if (Environment.GetCommandLineArgs().Contains("--resume") && !afterRestart && stateError == null)
                     {
                         Close();
                         return;
                     }
-                    var saved = pending ? plan.Selection.Split(',') : File.Exists(SelectionFile)
-                        ? File.ReadAllText(SelectionFile).Split(',')
-                        : new[] { "WSL", "Ubuntu", "Docker", "PostgreSQL" };
+                    var saved = Array.Empty<string>();
+                    try
+                    {
+                        if (pending) saved = plan.Selection.Split(',');
+                        else if (File.Exists(SelectionFile)) saved = File.ReadAllText(SelectionFile).Split(',');
+                    }
+                    catch (Exception error) when (IsRunError(error))
+                    {
+                        stateError = "Could not load the saved app selection. " + error.Message;
+                    }
+                    if (pending && saved.Contains("sandbox", StringComparer.OrdinalIgnoreCase)) preferences.Sandbox = true;
                     SetComponentChoices(saved);
                     initialized = true;
-                    UpdateButtons();
+                    ShowPage(afterRestart || pending ? WizardPage.Install : WizardPage.Apps);
+                    if (stateError != null) Summary.Text = stateError;
                     if (afterRestart)
                         await RunAsync(true, true);
                     else if (pending)
                         ShowResult(plan.Result, true);
-                    else
-                        await RunAsync(false);
+                    await RefreshInventoryAsync();
                 }
-                catch (Exception error) when (IsRunError(error) || error is SerializationException)
+                catch (Exception error) when (IsRunError(error))
                 {
-                    initialized = true;
+                    SelectionPanel.IsEnabled = false;
                     UpdateButtons();
-                    Summary.Text = "Could not load the saved plan. " + error.Message;
+                    Summary.Text = "Could not open the provisioning wizard. " + error.Message;
                 }
             };
             Closing += (_, e) => { if (applying) e.Cancel = true; };
+        }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            taskbarIcon.Apply(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            base.OnClosed(e);
+            taskbarIcon.Dispose();
         }
 
         private void Selection_Changed(object sender, RoutedEventArgs e)
         {
             if (!initialized) return;
             UpdateButtons();
-            Packages.ItemsSource = null;
-            ProgressPanel.Visibility = Visibility.Collapsed;
-            Summary.Text = "Selection changed. Preview it or apply the selected components.";
+            if (page == WizardPage.Apps) UpdateAppSummary();
         }
 
         private void UpdateButtons()
@@ -124,35 +203,135 @@ namespace NavWin
                 componentChoices.TryGetValue("ubuntu", out var ubuntu) &&
                 componentChoices.TryGetValue("docker", out var docker))
             {
-                bool needsWsl = ubuntu.IsChecked == true || docker.IsChecked == true;
-                if (needsWsl) wsl.IsChecked = true;
-                wsl.IsEnabled = !needsWsl;
+                bool required = ubuntu.IsChecked == true || docker.IsChecked == true;
+                if (required) wsl.IsChecked = true;
+                wsl.IsEnabled = !required;
             }
-            RefreshButton.IsEnabled = ApplyButton.IsEnabled = true;
+            BackButton.IsEnabled = NextButton.IsEnabled = ApplyButton.IsEnabled = initialized && !busy;
+            RestartActions.IsEnabled = !busy;
         }
 
-        private async void Configuration_Click(object sender, RoutedEventArgs e)
+        private void ShowPage(WizardPage target)
         {
-            var copy = preferences.Copy();
-            copy.Components = ComponentSelection;
-            var dialog = new RecipeWindow(copy) { Owner = this };
-            if (dialog.ShowDialog() != true) return;
-            preferences = dialog.Preferences;
-            initialized = false;
-            SetComponentChoices((preferences.Components ?? ComponentSelection).Split(','));
-            initialized = true;
+            page = target;
+            AppsPage.Visibility = target == WizardPage.Apps ? Visibility.Visible : Visibility.Collapsed;
+            ConfigurationPage.Visibility = target == WizardPage.Configuration ? Visibility.Visible : Visibility.Collapsed;
+            InstallPage.Visibility = target == WizardPage.Install ? Visibility.Visible : Visibility.Collapsed;
+            NextButton.Visibility = target == WizardPage.Install ? Visibility.Collapsed : Visibility.Visible;
+            ApplyButton.Visibility = target == WizardPage.Install ? Visibility.Visible : Visibility.Collapsed;
+            BackButton.Visibility = target == WizardPage.Apps ? Visibility.Collapsed : Visibility.Visible;
+            RestartActions.Visibility = Visibility.Collapsed;
+            var labels = new[] { AppsStep, ConfigurationStep, InstallStep };
+            foreach (var label in labels) label.ClearValue(TextBlock.ForegroundProperty);
+            labels[(int)target].Foreground = Brushes.White;
+            if (target == WizardPage.Apps) UpdateAppSummary();
+            else Summary.Text = target == WizardPage.Configuration ? "Review the selected settings." : "Preparing the installation plan.";
             UpdateButtons();
-            await RunAsync(false);
         }
 
-        private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(false);
+        private void UpdateAppSummary()
+        {
+            int count = componentChoices.Values.Count(choice => choice.IsChecked == true);
+            Summary.Text = count == 1 ? "1 app selected" : count + " apps selected";
+        }
+
+        private async Task RefreshInventoryAsync()
+        {
+            var appStatuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var inventory = await PilotPreview.ReadInventoryAsync(AppDirectory);
+                foreach (var app in inventory) appStatuses[app.Id] = app.Status;
+                AppsPage.ToolTip = null;
+            }
+            catch (Exception error) when (IsRunError(error))
+            {
+                AppsPage.ToolTip = error.Message;
+            }
+            foreach (var app in appStatusLabels)
+            {
+                appStatuses.TryGetValue(app.Key, out var status);
+                string text;
+                switch (status)
+                {
+                    case "NavWin": text = "Installed by nav-win"; break;
+                    case "Existing": text = "Installed · external or untracked"; break;
+                    case "PendingRestart": text = "Setup awaiting restart"; break;
+                    case "PendingVerification": text = "Installed · restart verification pending"; break;
+                    case "Absent": text = "Not installed"; break;
+                    default: text = "Installation status unavailable"; break;
+                }
+                app.Value.Text = text;
+                System.Windows.Automation.AutomationProperties.SetHelpText(componentChoices[app.Key], app.Value.Text);
+            }
+            appStatuses.TryGetValue("sandbox", out var sandbox);
+            SandboxStatus.Text = sandbox == "NavWin" ? "Enabled by nav-win" :
+                sandbox == "Existing" ? "Enabled outside nav-win or untracked" :
+                sandbox == "PendingRestart" ? "Setup awaiting restart" :
+                sandbox == "PendingVerification" ? "Enabled · restart verification pending" :
+                sandbox == "Absent" ? "Disabled" : "Feature status unavailable";
+        }
+
+        private void Back_Click(object sender, RoutedEventArgs e) =>
+            ShowPage(page == WizardPage.Install ? WizardPage.Configuration : WizardPage.Apps);
+
+        private async void Next_Click(object sender, RoutedEventArgs e)
+        {
+            if (page == WizardPage.Apps) ShowPage(WizardPage.Configuration);
+            else
+            {
+                ShowPage(WizardPage.Install);
+                await RunAsync(false);
+            }
+        }
+
+        private void Import_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new OpenFileDialog { Filter = "nav-win profiles (*.json)|*.json" };
+            if (dialog.ShowDialog(this) != true) return;
+            try
+            {
+                var imported = RecipePreferences.Import(dialog.FileName);
+                if (imported.Components != null)
+                {
+                    var selected = imported.Components.Split(',');
+                    if (selected.Contains("sandbox", StringComparer.OrdinalIgnoreCase)) imported.Sandbox = true;
+                    SetComponentChoices(selected);
+                }
+                preferences = imported;
+                ConfigurationPage.DataContext = preferences;
+                Summary.Text = "Profile loaded. Use Back to review its app selection.";
+                UpdateButtons();
+            }
+            catch (Exception error) when (IsRunError(error))
+            {
+                MessageBox.Show(this, error.Message, "Configuration profile");
+            }
+        }
+
+        private void Export_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new SaveFileDialog { Filter = "nav-win profiles (*.json)|*.json", DefaultExt = ".json" };
+            if (dialog.ShowDialog(this) != true) return;
+            try
+            {
+                var profile = preferences.Copy();
+                profile.Components = ComponentSelection;
+                profile.Export(dialog.FileName);
+                Summary.Text = "Profile exported.";
+            }
+            catch (Exception error) when (IsRunError(error))
+            {
+                MessageBox.Show(this, error.Message, "Configuration profile");
+            }
+        }
+
         private async void Apply_Click(object sender, RoutedEventArgs e) => await RunAsync(true);
 
         private async void Restart_Click(object sender, RoutedEventArgs e)
         {
-            RestartActions.IsEnabled = false;
-            SelectionPanel.IsEnabled = false;
-            RefreshButton.IsEnabled = ApplyButton.IsEnabled = false;
+            busy = true;
+            UpdateButtons();
             try
             {
                 using (var process = Process.Start(new ProcessStartInfo
@@ -176,8 +355,7 @@ namespace NavWin
             }
             finally
             {
-                RestartActions.IsEnabled = true;
-                SelectionPanel.IsEnabled = true;
+                busy = false;
                 UpdateButtons();
             }
         }
@@ -194,11 +372,9 @@ namespace NavWin
             if (selection.Length == 0) selection = "None";
 
             applying = apply;
+            busy = true;
             RestartActions.Visibility = Visibility.Collapsed;
-            SelectionPanel.IsEnabled = false;
-            ConfigurationButton.IsEnabled = false;
-            RefreshButton.IsEnabled = false;
-            ApplyButton.IsEnabled = false;
+            UpdateButtons();
             Summary.Text = apply ? "Starting installation and verification…" : "Checking this PC and the local bundle…";
             Packages.ItemsSource = null;
             ProgressPanel.Visibility = Visibility.Collapsed;
@@ -220,9 +396,12 @@ namespace NavWin
                         "Confirm configuration", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
                 }
                 SaveSelection(selection);
-                var progressRows = preview.Steps.Select(step => new PreviewStep { Name = step.Name, Status = "Queued" })
-                    .Concat(selection.Split(',').Where(name => name != "None")
-                        .Select(name => new PreviewStep { Name = name + " verification", Status = "Queued" })).ToArray();
+                var names = preview.Steps.Select(step => step.Name).ToList();
+                bool postgres = names.Remove("PostgreSQL");
+                foreach (var name in new[] { "WSL", "Ubuntu", "Docker", "Git" }.Where(names.Contains).ToArray())
+                    names.Add(name + " verification");
+                if (postgres) names.Add("PostgreSQL");
+                var progressRows = names.Select(name => new PreviewStep { Name = name, Status = "Queued" }).ToArray();
                 ProgressPanel.Visibility = Visibility.Visible;
                 ShowProgress(progressRows);
                 var progress = new Progress<string>(message =>
@@ -268,6 +447,7 @@ namespace NavWin
                         }
                     }
                 }
+                if (!resuming) await RefreshInventoryAsync();
             }
             catch (Exception error) when (IsRunError(error))
             {
@@ -276,9 +456,8 @@ namespace NavWin
             finally
             {
                 applying = false;
+                busy = false;
                 OperationProgress.Visibility = Visibility.Collapsed;
-                SelectionPanel.IsEnabled = true;
-                ConfigurationButton.IsEnabled = true;
                 UpdateButtons();
             }
         }
@@ -310,6 +489,7 @@ namespace NavWin
 
         private static bool IsRunError(Exception error) =>
             error is InvalidOperationException || error is IOException || error is UnauthorizedAccessException ||
+            error is InvalidDataException ||
             error is System.ComponentModel.Win32Exception || error is System.Runtime.Serialization.SerializationException ||
             error is System.Management.ManagementException || error is COMException;
 

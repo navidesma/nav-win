@@ -30,6 +30,14 @@ The PostgreSQL-only retest restored the `8GB ram and password set` checkpoint an
 - Check the existing-install and settings-conflict cases that matter for each item. Include supported upgrades, PostgreSQL with existing data, T3 Code's service, Sandbox availability, and Print Screen already assigned to another app.
 - The [bundle builder](Build-OfflineBundle.ps1) verifies staged installers against the manifest and copies them into a portable folder.
 
+### Bring offline Python installation under one minute
+
+The bundled Python 3.15.3 installer took about 18 minutes in Windows Sandbox on 24H2. It succeeded, but Windows Installer spent roughly two minutes verifying the signature of each of the nine MSI components.
+
+- Time the same bundled installer with identical components in interactive and silent modes in separate fresh 24H2 Sandboxes with matching network settings. Compare the MSI logs to locate the delay.
+- If both modes remain slow, benchmark the [official Python Install Manager with a bundled offline runtime](https://docs.python.org/3/using/windows.html#offline-installs).
+- Aim for a fresh offline install under one minute with Windows signature verification enabled. Verify `python`, `pip`, and `venv` before switching the bundled installation method.
+
 ## 3. Expand compatibility and publish
 
 - Once the app works on the Enterprise baseline, choose which additional Windows 11 editions and builds to test.

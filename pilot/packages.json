@@ -30,7 +30,7 @@
     "arguments": ["/quiet", "/norestart", "InstallAllUsers=0", "PrependPath=1", "Include_launcher=0"]
   },
   "nodejs": {
-    "name": "Node.js (LTS)",
+    "name": "Node.js 26.15.1",
     "version": "26.15.1",
     "file": "Node.js (LTS)_26.15.1_Machine_X64_wix_en-US.msi",
     "source": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-x64.msi",

@@ -4,11 +4,6 @@ function Get-RecipeActions {
     $actions = [ordered]@{}
     if ($preferences.GitName) { $actions['Git name'] = { Set-GitPreference 'user.name' $preferences.GitName } }
     if ($preferences.GitEmail) { $actions['Git email'] = { Set-GitPreference 'user.email' $preferences.GitEmail } }
-    if ($preferences.Distribution) { $actions['Default WSL distribution'] = { Set-WslPreference } }
-    if ($preferences.LinuxUser) { $actions['Default Linux user'] = { Set-WslPreference -User } }
-    if ($preferences.VsCodeSettings) { $actions['VS Code settings'] = { Set-CodeSettings } }
-    if ($preferences.VsCodeExtensions) { $actions['VS Code extensions'] = { Install-CodeExtensions } }
-    if ($preferences.Fonts) { $actions['User fonts'] = { Install-UserFonts } }
     if ($preferences.Chrome) { $actions['Chrome default browser'] = { Set-ChromeDefault } }
     if ($preferences.Sandbox -and 'Sandbox' -notin $selection) { $actions['Windows Sandbox'] = { Enable-RecipeSandbox } }
     if ($preferences.DeviceEncryption) { $actions['Device encryption settings'] = { Open-DeviceEncryption } }
@@ -16,15 +11,6 @@ function Get-RecipeActions {
     if ($preferences.Uac) { $actions['UAC notifications'] = { Set-RecipeUac } }
     if ($preferences.PowerShell) { $actions['Windows PowerShell script policy'] = { Set-RecipeExecutionPolicy } }
     return $actions
-}
-
-function Get-LocalRecipePath([string]$value, [string]$type) {
-    if ($value -notmatch '^[A-Za-z]:\\' -or ! (Test-Path -LiteralPath $value -PathType $type)) {
-        throw [IO.FileNotFoundException]::new("Local $type path is unavailable: $value. Check the configuration profile.")
-    }
-    $item = Get-Item -LiteralPath $value
-    if ($item.PSDrive.DisplayRoot) { throw 'Use a local drive rather than a mapped network drive.' }
-    return $item.FullName
 }
 
 function Get-RecipeCommand([string[]]$names, [string]$application) {
@@ -75,145 +61,39 @@ function Set-GitPreference([string]$key, [string]$value) {
     return 'Ready'
 }
 
-function Set-WslPreference([switch]$User) {
-    $target = $preferences.Distribution
-    if (!$target -or $target.StartsWith('-') -or $target -match '[\r\n"]') { throw 'Enter a valid registered WSL distribution name.' }
-    $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
-    $found = @(Get-ChildItem $registry -ErrorAction SilentlyContinue | Get-ItemProperty)
-    $distribution = @($found | Where-Object DistributionName -EQ $target)
-    if ($distribution.Count -ne 1 -or $result.WSL -in 'Restart', 'Failed', 'Action') {
-        Write-StepDetail "Waiting for one registered distribution named $target and a ready WSL installation."
-        return 'Action'
-    }
-    $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
-    if (!$User) {
-        $defaultId = (Get-ItemProperty $registry).DefaultDistribution
-        $default = $found | Where-Object PSChildName -EQ $defaultId
-        Write-StepDetail "Current: $($default.DistributionName). Proposed: $target."
-        if ($defaultId -eq $distribution[0].PSChildName) { return 'Ready' }
-        if (!$Apply) { return 'Planned' }
-        Invoke-RecipeCommand $wsl @('--set-default', $target) | Out-Null
-        return 'Ready'
-    }
-    $username = $preferences.LinuxUser
-    if ($username -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or $username -eq 'root') {
-        throw 'Enter a valid non-root Linux username.'
-    }
-    Write-StepDetail "Current default UID: $($distribution[0].DefaultUid). Proposed: $username in $target."
-    if (!$Apply) { return 'Planned' }
-    $oldPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $uid = & $wsl --distribution $target --user root --exec id -u -- $username 2>$null }
-    finally { $ErrorActionPreference = $oldPreference }
-    if ($LASTEXITCODE -ne 0) {
-        Write-StepDetail "Finish creating $username in the Linux console, then retry. Linux passwords are entered inside WSL."
-        if (!$ResumingPreferences) {
-            Start-Process $wsl -ArgumentList @('--distribution', ('"{0}"' -f $target), '--user', 'root', '--exec', '/usr/sbin/adduser', $username)
-        }
-        return 'Action'
-    }
-    if ($uid -eq [string]$distribution[0].DefaultUid) { return 'Ready' }
-    Invoke-RecipeCommand $wsl @('--manage', $target, '--set-default-user', $username) | Out-Null
-    return 'Ready'
-}
-
-function Set-CodeSettings {
-    $source = Get-LocalRecipePath $preferences.VsCodeSettings 'Leaf'
-    $directory = Join-Path $env:APPDATA 'Code\User'
-    $destination = Join-Path $directory 'settings.json'
-    if ([IO.Path]::GetExtension($source) -notin '.json', '.jsonc') { throw 'Select a JSON or JSONC settings file.' }
-    $exists = Test-Path -LiteralPath $destination -PathType Leaf
-    Write-StepDetail "Proposed source: $source. Destination: $destination."
-    if ($exists) {
-        if ((Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { return 'Ready' }
-        Write-StepDetail 'The existing VS Code settings file will be replaced and backed up beside the new file.'
-    }
-    if (!$Apply) { return 'Planned' }
-    if (Get-Process -Name Code -ErrorAction SilentlyContinue) {
-        Write-StepDetail 'Close VS Code before replacing its settings, then retry.'
-        return 'Action'
-    }
-    [IO.Directory]::CreateDirectory($directory) | Out-Null
-    $temporary = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
-    try {
-        [IO.File]::Copy($source, $temporary)
-        if ($exists) { [IO.File]::Replace($temporary, $destination, "$destination.$([guid]::NewGuid()).bak") }
-        else { [IO.File]::Move($temporary, $destination) }
-    } finally {
-        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
-    }
-    return 'Ready'
-}
-
-function Install-CodeExtensions {
-    $folder = Get-LocalRecipePath $preferences.VsCodeExtensions 'Container'
-    $extensions = @(Get-ChildItem -LiteralPath $folder -Filter '*.vsix' -File)
-    if (!$extensions.Count) { throw [IO.FileNotFoundException]::new("No VSIX files were found in $folder.") }
-    foreach ($extension in $extensions) { Write-StepDetail "Local extension package: $($extension.Name)" }
-    $codeStatus = $result['Visual Studio Code']
-    if ($codeStatus -eq 'Planned') {
-        Write-StepDetail 'Apply extension packages after Visual Studio Code installs.'
-        return 'Planned'
-    }
-    if ($codeStatus -and $codeStatus -ne 'Ready') {
-        Write-StepDetail 'Waiting for Visual Studio Code setup.'
-        return 'Blocked'
-    }
-    $registered = Get-RegisteredPackage $packages.vscode
-    $cli = if ($registered.InstallLocation) {
-        $candidate = Join-Path $registered.InstallLocation 'bin\code.cmd'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $candidate }
-    }
-    if (!$cli) { $cli = Get-RecipeCommand 'code.cmd' 'Visual Studio Code' }
-    if (!$Apply) { return 'Planned' }
-    foreach ($extension in $extensions) {
-        if ($extension.FullName -match '[%!"&|<>^()\r\n]') { throw 'Use a VSIX path without command-shell metacharacters.' }
-        Invoke-RecipeCommand $cli @('--install-extension', $extension.FullName) | Out-Null
-    }
-    return 'Ready'
-}
-
-function Install-UserFonts {
-    $source = Get-LocalRecipePath $preferences.Fonts 'Container'
-    $fonts = @(Get-ChildItem -LiteralPath $source -File | Where-Object Extension -In '.ttf', '.otf')
-    if (!$fonts.Count) { throw [IO.FileNotFoundException]::new("No TTF or OTF fonts were found in $source.") }
-    $destination = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
-    $registry = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
-    foreach ($font in $fonts) {
-        Write-StepDetail "User font: $($font.Name)"
-        $file = Join-Path $destination $font.Name
-        if ((Test-Path -LiteralPath $file) -and (Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $font.FullName).Hash) {
-            throw "A different user font already uses the file name $($font.Name). Resolve it before retrying."
+function Get-ChromeDefaultRegistration {
+    foreach ($scope in 'HKCU', 'HKLM') {
+        $key = Get-ItemProperty "${scope}:\Software\RegisteredApplications" -ErrorAction SilentlyContinue
+        $capabilities = $key.'Google Chrome'
+        if (!$capabilities) { continue }
+        $associations = Get-ItemProperty "${scope}:\$capabilities\URLAssociations" -ErrorAction SilentlyContinue
+        if ($associations.http -and $associations.https) {
+            return [pscustomobject]@{ Scope = $scope; Http = $associations.http; Https = $associations.https }
         }
     }
-    if (!$Apply) { return 'Planned' }
-    New-Item -Path $registry -Force | Out-Null
-    [IO.Directory]::CreateDirectory($destination) | Out-Null
-    foreach ($font in $fonts) {
-        $file = Join-Path $destination $font.Name
-        if (!(Test-Path -LiteralPath $file)) { [IO.File]::Copy($font.FullName, $file) }
-        $type = if ($font.Extension -eq '.otf') { 'OpenType' } else { 'TrueType' }
-        New-ItemProperty -Path $registry -Name "$($font.BaseName) ($type)" -Value $file -PropertyType String -Force | Out-Null
-    }
-    Write-StepDetail 'Sign out and sign in to refresh font availability.'
-    return 'Ready'
 }
 
 function Set-ChromeDefault {
-    $registration = foreach ($scope in 'HKCU', 'HKLM') {
-        $key = Get-ItemProperty "${scope}:\Software\RegisteredApplications" -ErrorAction SilentlyContinue
-        if ($key.'Google Chrome') { $scope; break }
+    $registration = Get-ChromeDefaultRegistration
+    if (!$registration -and $result['Google Chrome'] -eq 'Planned') {
+        Write-StepDetail 'Choose Chrome as the default in Windows Settings after Chrome installs.'
+        return 'Planned'
     }
-    if (!$registration) { throw [IO.FileNotFoundException]::new('Install and register Google Chrome, then retry.') }
+    if (!$registration -and $result['Google Chrome'] -in 'Restart', 'Failed', 'Action', 'Blocked') {
+        Write-StepDetail 'Complete Chrome setup before choosing it as the default browser.'
+        return 'Blocked'
+    }
+    if (!$registration) {
+        Write-StepDetail 'Select Google Chrome on Apps or register an existing Chrome installation, then retry.'
+        return 'Action'
+    }
     $http = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue).ProgId
     $https = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice' -ErrorAction SilentlyContinue).ProgId
-    $capabilities = (Get-ItemProperty "${registration}:\Software\RegisteredApplications").'Google Chrome'
-    $associations = Get-ItemProperty "${registration}:\$capabilities\URLAssociations"
     Write-StepDetail "Current HTTP: $http. Current HTTPS: $https. Proposed: Google Chrome."
-    if ($http -and $https -and $http -eq $associations.http -and $https -eq $associations.https) { return 'Ready' }
+    if ($http -eq $registration.Http -and $https -eq $registration.Https) { return 'Ready' }
     Write-StepDetail 'Choose Set default on the Chrome page in Windows Settings.'
     if (!$Apply) { return 'Planned' }
-    $parameter = if ($registration -eq 'HKCU') { 'registeredAppUser' } else { 'registeredAppMachine' }
+    $parameter = if ($registration.Scope -eq 'HKCU') { 'registeredAppUser' } else { 'registeredAppMachine' }
     if (!$ResumingPreferences) { Start-Process "ms-settings:defaultapps?$parameter=Google%20Chrome" }
     return 'Action'
 }
@@ -393,6 +273,7 @@ function Enable-RecipeSandbox {
     if ($blocked) { return 'Action' }
     if (!$Apply) { return 'Planned' }
     $enabled = Enable-WindowsOptionalFeature -Online -FeatureName $name -All -NoRestart -WarningAction SilentlyContinue
+    Save-AppInstallReceipt 'sandbox' -PendingRestart:($enabled.RestartNeeded)
     if ($enabled.RestartNeeded) { return 'Restart' }
     if ((Get-WindowsOptionalFeature -Online -FeatureName $name).State.ToString() -ne 'Enabled') { throw 'Windows Sandbox did not become enabled.' }
     return 'Ready'

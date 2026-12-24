@@ -1,7 +1,7 @@
 <Window x:Class="NavWin.BitLockerWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="BitLocker setup" Width="540" SizeToContent="Height"
+        Title="BitLocker setup" Icon="Assets/nav-win.ico" Width="540" SizeToContent="Height"
         ResizeMode="NoResize" WindowStartupLocation="CenterOwner">
     <StackPanel Margin="20">
         <TextBlock Text="Startup policy verified. Setup encrypts used space on the Windows drive and checks startup unlock at the next restart."

@@ -8,8 +8,9 @@ param(
     [switch]$PreviewJson,
     [switch]$ResultJson,
     [switch]$Verify,
+    [switch]$InventoryJson,
     [ValidatePattern('^(None|[A-Za-z0-9]+(,[A-Za-z0-9]+)*)$')]
-    [string]$Selected = 'WSL,Ubuntu,Docker',
+    [string]$Selected = 'None',
     [switch]$ReadPreferences,
     [switch]$ResumingPreferences
 )
@@ -22,9 +23,9 @@ $stateKey = 'HKCU:\Software\nav-win\OfflinePilot'
 $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 
-if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or $windows.DisplayVersion -ne '26H2' -or
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or [int]$windows.CurrentBuild -lt 26100 -or
     $windows.EditionID -notin 'Professional', 'Enterprise') {
-    throw 'This pilot targets x64 Windows 11 26H2 Pro and Enterprise.'
+    throw "nav-win requires x64 Windows 11 24H2 or later, Pro or Enterprise. Detected $($windows.EditionID) $($windows.DisplayVersion) (build $($windows.CurrentBuild))."
 }
 if ($SmokeTest -and !$Apply) {
     throw 'Use -Apply with -SmokeTest to allow the local test image to be loaded and run.'
@@ -49,6 +50,93 @@ if ($SmokeTest -and 'Docker' -notin $selection) { throw '-SmokeTest requires Doc
 $stepDetailsByName = @{}
 if ($structured) { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }
 
+$receiptKey = Join-Path $stateKey 'Installations'
+
+function Get-InstalledFileIdentity([string]$path) {
+    if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $file = Get-Item -LiteralPath $path
+        return "$($file.FullName)|$($file.Length)|$($file.CreationTimeUtc.Ticks)|$($file.LastWriteTimeUtc.Ticks)"
+    }
+}
+
+function Get-InstalledAppIdentity([string]$id) {
+    switch ($id) {
+        'git' { return Get-InstalledFileIdentity (Find-GitExecutable) }
+        'postgresql' {
+            return ((Get-PostgreSqlRoots | ForEach-Object {
+                "$_|$(Get-InstalledFileIdentity (Join-Path $_ 'bin\postgres.exe'))"
+            }) -join ';')
+        }
+        'wsl' {
+            $file = Get-InstalledFileIdentity (Join-Path $env:ProgramFiles 'WSL\wsl.exe')
+            if ($file) { return $file }
+            return (Get-AppxPackage -Name MicrosoftCorporationII.WindowsSubsystemForLinux).PackageFullName
+        }
+        'ubuntu' { return ((Get-UbuntuRegistration).PSChildName -join '|') }
+        'docker' { return ((Get-DockerDesktop | ForEach-Object { Get-InstalledFileIdentity $_ }) -join ';') }
+        'greenshot' { return Get-InstalledFileIdentity (Find-GreenshotExecutable) }
+        'sandbox' {
+            $state = (Get-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM -WarningAction SilentlyContinue).State.ToString()
+            if ($state -in 'Enabled', 'EnablePending') { return 'Windows Sandbox enabled' }
+            return
+        }
+        'codex' {
+            $codex = Get-InstalledFileIdentity (Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex\bin\codex.exe')
+            if ($codex) { return $codex }
+            return Get-InstalledFileIdentity (Find-ExistingCli @('codex.exe', 'codex.cmd'))
+        }
+        'opencode' {
+            $opencode = Find-ExistingCli @('opencode.exe', 'opencode.cmd')
+            if (!$opencode) { $opencode = Join-Path $env:APPDATA 'npm\opencode.cmd' }
+            return Get-InstalledFileIdentity $opencode
+        }
+        default {
+            $registration = Get-RegisteredPackage $packages.$id
+            if ($registration) {
+                return "$($registration.PSPath)|$($registration.DisplayVersion)|$($registration.InstallDate)|$($registration.InstallLocation)"
+            }
+        }
+    }
+}
+
+function Save-AppInstallReceipt([string]$id, [string]$identity, [switch]$PendingRestart) {
+    if ($PendingRestart) { $identity = "PendingRestart|$boot" }
+    elseif (!$identity) { $identity = Get-InstalledAppIdentity $id }
+    if (!$identity) { return }
+    if (!(Test-Path -LiteralPath $receiptKey)) { New-Item -Path $receiptKey -Force | Out-Null }
+    New-ItemProperty -LiteralPath $receiptKey -Name $id -Value $identity -PropertyType String -Force | Out-Null
+}
+
+function Complete-AppInstallReceipts {
+    $receipts = Get-ItemProperty -LiteralPath $receiptKey -ErrorAction SilentlyContinue
+    foreach ($entry in $receipts.PSObject.Properties | Where-Object {
+        $packages.PSObject.Properties[$_.Name].Value.name -and $_.Value -like 'PendingRestart|*'
+    }) {
+        if ($entry.Value -eq "PendingRestart|$boot") { continue }
+        try { $identity = Get-InstalledAppIdentity $entry.Name } catch { continue }
+        if ($identity) { Save-AppInstallReceipt $entry.Name $identity }
+        else { Remove-ItemProperty -LiteralPath $receiptKey -Name $entry.Name }
+    }
+}
+
+function Get-AppInventory {
+    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $receipts = Get-ItemProperty -LiteralPath $receiptKey -ErrorAction SilentlyContinue
+    foreach ($entry in $packages.PSObject.Properties | Where-Object { $_.Value.name }) {
+        $id = $entry.Name
+        try {
+            $identity = Get-InstalledAppIdentity $id
+            $receipt = $receipts.$id
+            $status = if ($receipt -eq "PendingRestart|$boot") { 'PendingRestart' }
+                elseif (!$identity) { 'Absent' }
+                elseif ($receipt -like 'PendingRestart|*') { 'PendingVerification' }
+                elseif ($identity -eq $receipt) { 'NavWin' }
+                else { 'Existing' }
+        } catch { $status = 'Unknown' }
+        [pscustomobject]@{ Id = $id; Status = $status }
+    }
+}
+
 function Write-StepDetail([string]$message) {
     if ($structured) { $stepDetails.Add($message) }
     else { Write-Host $message }
@@ -61,8 +149,14 @@ function Write-StepOutput {
     }
 }
 
-function Write-StepProgress([string]$status) {
-    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $status`t$stepName") }
+function Write-StepProgress([string]$status, [string]$name = $stepName) {
+    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $status`t$name") }
+}
+
+function Set-SkippedStep([string]$name, [string]$detail, [string]$status = 'Blocked') {
+    $stepDetailsByName[$name] = @($detail)
+    Write-StepProgress $status $name
+    return $status
 }
 
 function Get-VerifiedPayload($package) {
@@ -145,7 +239,8 @@ function Invoke-WslStep {
     if (!$version) {
         Write-StepProgress 'Installing'
         $msi = Join-Path $env:SystemRoot 'System32\msiexec.exe'
-        [void](Get-ExitCode $msi @('/i', ('"{0}"' -f $installer), '/qn', '/norestart'))
+        $code = Get-ExitCode $msi @('/i', ('"{0}"' -f $installer), '/qn', '/norestart')
+        Save-AppInstallReceipt 'wsl' -PendingRestart:($code -eq 3010)
     }
     if ($feature -eq 'Disabled') {
         Write-StepProgress 'Configuring'
@@ -172,6 +267,7 @@ function Invoke-UbuntuStep {
         if ($LASTEXITCODE -ne 0) { throw "Ubuntu installation returned exit code $LASTEXITCODE." }
         Write-StepDetail 'Ubuntu installation returned exit code 0.'
         $distro = Get-UbuntuRegistration
+        Save-AppInstallReceipt 'ubuntu'
     } else {
         Write-StepDetail "Reusing $name for the current Windows user."
     }
@@ -202,6 +298,7 @@ function Invoke-GitStep {
     if (!$Apply) { return 'Planned' }
     Write-StepProgress 'Installing'
     $code = Get-ExitCode $installer $packages.git.arguments
+    Save-AppInstallReceipt 'git' -PendingRestart:($code -eq 3010)
     if ($code -eq 3010) {
         Set-RebootMarker 'GitRebootBoot'
         Write-StepDetail 'Git setup is staged and will finish after Windows restarts.'
@@ -220,12 +317,14 @@ function Invoke-GitVerification {
     return 'Ready'
 }
 
+function Get-PostgreSqlRoots {
+    Get-ChildItem 'HKLM:\SOFTWARE\PostgreSQL\Installations' -ErrorAction SilentlyContinue |
+        Get-ItemProperty | ForEach-Object { $_.'Base Directory' } |
+        Where-Object { $_ } | Sort-Object -Unique
+}
+
 function Get-PostgreSqlBin {
-    $roots = @(
-        Get-ChildItem 'HKLM:\SOFTWARE\PostgreSQL\Installations' -ErrorAction SilentlyContinue |
-            Get-ItemProperty | ForEach-Object { $_.'Base Directory' } |
-            Where-Object { $_ } | Sort-Object -Unique
-    )
+    $roots = @(Get-PostgreSqlRoots)
     if ($roots.Count -gt 1) {
         throw 'Multiple PostgreSQL installations were found. Review which installation should be on PATH.'
     }
@@ -282,6 +381,7 @@ function Invoke-PostgreSqlStep {
         if (!$Apply) { return 'Planned' }
         Write-StepProgress 'Installing'
         $code = Get-ExitCode $installer $packages.postgresql.arguments
+        Save-AppInstallReceipt 'postgresql' -PendingRestart:($code -eq 3010)
         if ($code -eq 3010) {
             Set-RebootMarker 'PostgreSqlRebootBoot'
             Write-StepDetail 'PostgreSQL setup will finish after Windows restarts.'
@@ -327,7 +427,9 @@ function Invoke-GreenshotStep {
         if (!$Apply) { return 'Planned' }
         Write-StepProgress 'Installing'
         # Greenshot opens its website as a child process even during silent setup.
-        if ((Get-ExitCode $installer $packages.greenshot.arguments -WaitForInstallerOnly) -eq 3010) {
+        $code = Get-ExitCode $installer $packages.greenshot.arguments -WaitForInstallerOnly
+        Save-AppInstallReceipt 'greenshot' -PendingRestart:($code -eq 3010)
+        if ($code -eq 3010) {
             Set-RebootMarker 'GreenshotRebootBoot'
             Write-StepDetail 'Greenshot setup will finish after Windows restarts.'
             return 'Restart'
@@ -349,6 +451,15 @@ function Invoke-CodexStep {
     $bin = Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex\bin'
     $codex = Join-Path $bin 'codex.exe'
     if (!(Test-Path -LiteralPath $codex -PathType Leaf)) {
+        $existing = Find-ExistingCli @('codex.exe', 'codex.cmd')
+        if ($existing) {
+            Write-StepDetail "Detected Codex on PATH at $existing."
+            if (!$Apply) { return 'Ready' }
+            try {
+                Invoke-RecipeCommand $existing @('--version') | Write-StepOutput
+                return 'Ready'
+            } catch { Write-StepDetail 'That Codex command could not be reused. Setup will use the standalone installer.' }
+        }
         Write-StepDetail 'Codex CLI requires internet access to install from OpenAI.'
         if (!$Apply) { return 'Planned' }
         Write-StepProgress 'Installing'
@@ -361,6 +472,7 @@ function Invoke-CodexStep {
             Write-StepDetail 'Codex setup failed. Confirm internet access to OpenAI and retry.'
             return 'Action'
         }
+        Save-AppInstallReceipt 'codex'
     }
     if (!(Test-Path -LiteralPath $codex -PathType Leaf)) {
         throw 'The OpenAI installer did not provide codex.exe in the standalone install directory.'
@@ -374,6 +486,10 @@ function Find-OpenCodeNpm {
     if ($command) { return $command.Source }
     $path = Join-Path $env:ProgramFiles 'nodejs\npm.cmd'
     if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+}
+
+function Find-ExistingCli([string[]]$names) {
+    return (Get-Command -Name $names -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 }
 
 function Invoke-OpenCodeStep {
@@ -396,26 +512,28 @@ function Invoke-OpenCodeStep {
                 return Add-RecipeUserPath $prefix
             }
         }
-    } else {
-        $nodeInstaller = Get-VerifiedPayload $packages.nodejs
-        Write-StepDetail "Install Node.js $($packages.nodejs.version) from the offline bundle first."
+    }
+    $existing = Find-ExistingCli @('opencode.exe', 'opencode.cmd')
+    if ($existing -and $existing -ne $opencode) {
+        Write-StepDetail "Detected OpenCode on PATH at $existing."
+        if (!$Apply) { return 'Ready' }
+        try {
+            Invoke-RecipeCommand $existing @('--version') | Write-StepOutput
+            return 'Ready'
+        } catch { Write-StepDetail "Could not reuse OpenCode at $existing. Setup will use npm." }
+    }
+    if (!$npm) {
+        $nodeStatus = $result[$packages.nodejs.name]
+        if ($nodeStatus -eq 'Planned') {
+            Write-StepDetail 'OpenCode installs after Node.js provides npm.'
+            return 'Planned'
+        }
+        Write-StepDetail 'OpenCode requires npm. Select Node.js or make an existing npm installation available.'
+        if ($nodeStatus -in 'Restart', 'Failed', 'Action', 'Blocked') { return 'Blocked' }
+        return 'Action'
     }
     Write-StepDetail 'OpenCode CLI requires internet access to install @opencode/cli from npm.'
     if (!$Apply) { return 'Planned' }
-
-    if (!$npm) {
-        Write-StepProgress 'Installing'
-        $msi = Join-Path $env:SystemRoot 'System32\msiexec.exe'
-        if ((Get-ExitCode $msi @('/i', ('"{0}"' -f $nodeInstaller), '/qn', '/norestart')) -eq 3010) {
-            Set-RebootMarker 'OpenCodeNodeRebootBoot'
-            Write-StepDetail 'Restart Windows to finish Node.js setup before installing OpenCode.'
-            return 'Restart'
-        }
-        $npm = Find-OpenCodeNpm
-        if (!$npm) { throw 'Node.js setup finished without npm.cmd.' }
-        $prefix = Invoke-RecipeCommand $npm @('prefix', '--global')
-        $opencode = Join-Path $prefix 'opencode.cmd'
-    }
 
     Write-StepProgress 'Installing'
     try {
@@ -427,6 +545,7 @@ function Invoke-OpenCodeStep {
         return 'Action'
     }
     Invoke-RecipeCommand $opencode @('--version') | Write-StepOutput
+    Save-AppInstallReceipt 'opencode' (Get-InstalledFileIdentity $opencode)
     return Add-RecipeUserPath $prefix
 }
 
@@ -444,6 +563,7 @@ function Invoke-DockerStep {
         if (!$Apply) { Write-StepDetail 'Plan: install Docker Desktop for the current user.'; return 'Planned' }
         Write-StepProgress 'Installing'
         $code = Get-ExitCode $installer @('install', '--quiet', '--user', '--backend=wsl-2', '--disable-analytics')
+        Save-AppInstallReceipt 'docker' -PendingRestart:($code -eq 3010)
         if ($code -eq 3010) {
             Set-RebootMarker 'DockerRebootBoot'
             Write-StepDetail 'Docker Desktop setup is staged and will finish after Windows restarts.'
@@ -501,6 +621,7 @@ function Invoke-BundledPackage([string]$id, $package) {
         }
         $code = Get-ExitCode $installer $arguments -WaitForInstallerOnly
     }
+    if ($package.name) { Save-AppInstallReceipt $id -PendingRestart:($code -eq 3010) }
     if ($code -eq 3010) {
         Set-RebootMarker $markerName
         Write-StepDetail 'Setup will finish after Windows restarts.'
@@ -512,7 +633,7 @@ function Invoke-BundledPackage([string]$id, $package) {
     return 'Ready'
 }
 
-function Invoke-T3CodeStep {
+function Invoke-T3CodeStep([switch]$InstallDesktop) {
     $serverPackage = $packages.t3cli
     $t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
     $serverRoot = Join-Path $t3Home 'runtime\versions'
@@ -557,8 +678,10 @@ function Invoke-T3CodeStep {
         Write-StepDetail "Install the t3 shell command in $bin."
     }
     Write-StepDetail 'Enable the T3 Code background service and LAN access, and configure the desktop client to use the service.'
-    $status = Invoke-BundledPackage 't3code' $packages.t3code
-    if ($status -ne 'Ready') { return $status }
+    if ($InstallDesktop) {
+        $status = Invoke-BundledPackage 't3code' $packages.t3code
+        if ($status -ne 'Ready') { return $status }
+    }
     if (!$Apply) { return 'Planned' }
     if ($archive) {
         Write-StepProgress 'Installing'
@@ -680,12 +803,19 @@ function Invoke-Step([string]$stepName, [scriptblock]$action) {
     return $status
 }
 
+if ($InventoryJson) {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    [pscustomobject]@{ Apps = @(Get-AppInventory) } | ConvertTo-Json -Compress -Depth 3
+    exit
+}
+
 $mutex = [Threading.Mutex]::new($false, 'Global\nav-win-offline-pilot')
 $locked = $false
 try {
     if ($Apply) {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'Another nav-win pilot run is active.' }
+        Complete-AppInstallReceipts
     }
     $result = [ordered]@{}
     if ($selection | Where-Object { $_ -in 'WSL', 'Ubuntu', 'Docker' }) {
@@ -696,18 +826,20 @@ try {
     }
     if ('Ubuntu' -in $selection) {
         $result.Ubuntu = if ($result.WSL -in 'Ready', 'Planned') { Invoke-Step 'Ubuntu' ${function:Invoke-UbuntuStep} }
-            else { 'Blocked' }
+            else { Set-SkippedStep 'Ubuntu' 'Finish WSL setup before installing Ubuntu.' }
     }
     if ('Docker' -in $selection) {
         $result.Docker = if ($result.WSL -in 'Ready', 'Planned') { Invoke-Step 'Docker' ${function:Invoke-DockerStep} }
-            else { 'Blocked' }
+            else { Set-SkippedStep 'Docker' 'Finish WSL setup before installing Docker Desktop.' }
     }
     if ('Git' -in $selection) { $result.Git = Invoke-Step 'Git' ${function:Invoke-GitStep} }
-    if ('PostgreSQL' -in $selection) { $result.PostgreSQL = Invoke-Step 'PostgreSQL' ${function:Invoke-PostgreSqlStep} }
     if ('Codex' -in $selection) { $result.Codex = Invoke-Step 'Codex' ${function:Invoke-CodexStep} }
-    if ('OpenCode' -in $selection) { $result.OpenCode = Invoke-Step 'OpenCode' ${function:Invoke-OpenCodeStep} }
     if ('Greenshot' -in $selection) { $result.Greenshot = Invoke-Step 'Greenshot' ${function:Invoke-GreenshotStep} }
-    $result['T3 Code'] = Invoke-Step 'T3 Code' ${function:Invoke-T3CodeStep}
+    if ('T3Code' -in $selection) {
+        $result['T3 Code'] = Invoke-Step 'T3 Code' { Invoke-T3CodeStep -InstallDesktop }
+    } elseif (Get-RegisteredPackage $packages.t3code) {
+        $result['T3 Code'] = Invoke-Step 'T3 Code' ${function:Invoke-T3CodeStep}
+    }
     if ('Sandbox' -in $selection) {
         $result['Windows Sandbox'] = Invoke-Step 'Windows Sandbox' ${function:Enable-RecipeSandbox}
     }
@@ -730,6 +862,7 @@ try {
             Invoke-BundledPackage $id $package
         }
     }
+    if ('OpenCode' -in $selection) { $result.OpenCode = Invoke-Step 'OpenCode' ${function:Invoke-OpenCodeStep} }
     foreach ($name in $configuration.Keys) {
         $result[$name] = Invoke-Step $name $configuration[$name]
     }
@@ -743,8 +876,7 @@ try {
             $check = "$name verification"
             if ($result[$name] -eq 'Ready') { $result[$check] = Invoke-Step $check $checks[$name] }
             else {
-                $result[$check] = 'Blocked'
-                $stepDetailsByName[$check] = @("Waiting for $name setup.")
+                $result[$check] = Set-SkippedStep $check "Waiting for $name setup."
             }
         }
     } elseif ($SmokeTest) {
@@ -753,9 +885,10 @@ try {
             $result['Docker smoke test'] = Invoke-Step 'Docker smoke test' ${function:Invoke-DockerSmokeTest}
         }
     }
-    if ($result.Count -eq 0) {
-        $result['Configuration'] = 'Blocked'
-        $stepDetailsByName['Configuration'] = @('Select a component or a configuration preference.')
+    if ('PostgreSQL' -in $selection) {
+        $result.PostgreSQL = if ($result.Values -contains 'Restart') {
+            Set-SkippedStep 'PostgreSQL' 'PostgreSQL runs after the other components finish following the restart.' 'Deferred'
+        } else { Invoke-Step 'PostgreSQL' ${function:Invoke-PostgreSqlStep} }
     }
     if ($structured) {
         $steps = foreach ($name in $result.Keys) {

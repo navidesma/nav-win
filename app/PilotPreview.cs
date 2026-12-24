@@ -24,6 +24,7 @@ namespace NavWin
         {
             get
             {
+                if (Steps.Length == 0) return "No changes selected.";
                 if (RestartRequired)
                     return "Restart needed for " + RestartSteps +
                         ". After signing in, reopen nav-win and click Apply and verify.";
@@ -43,6 +44,26 @@ namespace NavWin
         public static async Task<PilotPreview> RunAsync(string appDirectory, string selection, bool apply,
             IProgress<string> progress, RecipePreferences preferences, bool resuming = false)
         {
+            var result = await ReadResultAsync<PilotPreview>(appDirectory, "-Selected " + selection +
+                (apply ? " -Apply -Verify -ResultJson" : " -PreviewJson") + " -ReadPreferences" +
+                (resuming ? " -ResumingPreferences" : ""), progress, preferences).ConfigureAwait(false);
+            if (result?.Steps == null || result.Steps.Any(step => step == null))
+                throw new InvalidOperationException("The runner returned an incomplete result.");
+            return result;
+        }
+
+        public static async Task<InstalledApp[]> ReadInventoryAsync(string appDirectory)
+        {
+            var result = await ReadResultAsync<AppInventory>(appDirectory, "-InventoryJson", null, null).ConfigureAwait(false);
+            if (result?.Apps == null || result.Apps.Length == 0 ||
+                result.Apps.Any(app => app == null || string.IsNullOrWhiteSpace(app.Id)))
+                throw new InvalidOperationException("The runner did not return an app inventory.");
+            return result.Apps;
+        }
+
+        private static async Task<T> ReadResultAsync<T>(string appDirectory, string arguments,
+            IProgress<string> progress, RecipePreferences preferences)
+        {
             string script = Path.Combine(appDirectory, "pilot", "Invoke-OfflinePilot.ps1");
             if (!File.Exists(script))
                 throw new FileNotFoundException("Keep the pilot folder next to nav-win.exe.");
@@ -50,9 +71,7 @@ namespace NavWin
             var startInfo = new ProcessStartInfo
             {
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-                Arguments = "-NoProfile -STA -NonInteractive -ExecutionPolicy RemoteSigned -File \"" + script + "\" -Selected " + selection +
-                            (apply ? " -Apply -Verify -ResultJson" : " -PreviewJson") + " -ReadPreferences" +
-                            (resuming ? " -ResumingPreferences" : ""),
+                Arguments = "-NoProfile -STA -NonInteractive -ExecutionPolicy RemoteSigned -File \"" + script + "\" " + arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -67,8 +86,18 @@ namespace NavWin
             {
                 var output = process.StandardOutput.ReadToEndAsync();
                 var error = ReadErrorsAsync(process.StandardError, progress);
-                await process.StandardInput.WriteLineAsync(preferences.Encode()).ConfigureAwait(false);
-                process.StandardInput.Close();
+                IOException inputError = null;
+                try
+                {
+                    if (preferences != null)
+                        await process.StandardInput.WriteLineAsync(preferences.Encode()).ConfigureAwait(false);
+                }
+                catch (IOException errorWritingPreferences) { inputError = errorWritingPreferences; }
+                finally
+                {
+                    try { process.StandardInput.Close(); }
+                    catch (IOException errorClosingInput) { if (inputError == null) inputError = errorClosingInput; }
+                }
                 await Task.WhenAll(output, error).ConfigureAwait(false);
                 process.WaitForExit();
 
@@ -77,17 +106,12 @@ namespace NavWin
                 {
                     var reason = error.Result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                         .FirstOrDefault();
-                    throw new InvalidOperationException(reason ?? "The runner did not return a preview.");
+                    throw new InvalidOperationException(reason ?? inputError?.Message ?? "The runner did not return a result.");
                 }
 
-                var serializer = new DataContractJsonSerializer(typeof(PilotPreview));
+                var serializer = new DataContractJsonSerializer(typeof(T));
                 using (var json = new MemoryStream(Encoding.UTF8.GetBytes(output.Result)))
-                {
-                    var preview = (PilotPreview)serializer.ReadObject(json);
-                    if (preview?.Steps == null || preview.Steps.Length == 0 || preview.Steps.Any(step => step == null))
-                        throw new InvalidOperationException("The runner returned an incomplete result.");
-                    return preview;
-                }
+                    return (T)serializer.ReadObject(json);
             }
         }
 
@@ -99,12 +123,25 @@ namespace NavWin
             while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
             {
                 if (line.StartsWith(prefix, StringComparison.Ordinal))
-                    progress.Report(line.Substring(prefix.Length));
+                    progress?.Report(line.Substring(prefix.Length));
                 else
                     errors.AppendLine(line);
             }
             return errors.ToString();
         }
+
+        [DataContract]
+        private sealed class AppInventory
+        {
+            [DataMember] public InstalledApp[] Apps { get; set; }
+        }
+    }
+
+    [DataContract]
+    internal sealed class InstalledApp
+    {
+        [DataMember] public string Id { get; set; }
+        [DataMember] public string Status { get; set; }
     }
 
     [DataContract]
@@ -143,6 +180,7 @@ namespace NavWin
                     case "Review": return "Review in Settings";
                     case "Restart": return "Awaiting restart";
                     case "Blocked": return "Skipped";
+                    case "Deferred": return "After restart";
                     case "Failed": return "Failed";
                     case "BitLockerSetup": return "Setup available";
                     case "Action": return "User action needed";

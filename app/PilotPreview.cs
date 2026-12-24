@@ -1,9 +1,13 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -18,6 +22,9 @@ namespace NavWin
         [DataMember]
         public bool RestartRequired { get; set; }
 
+        [DataMember]
+        public bool Paused { get; set; }
+
         public string RestartSteps => string.Join(", ", Steps.Where(step => step.Status == "Restart").Select(step => step.Name));
 
         public string Summary
@@ -25,11 +32,14 @@ namespace NavWin
             get
             {
                 if (Steps.Length == 0) return "No changes selected.";
+                if (Paused) return "Installation paused. Review the plan before applying again.";
                 if (RestartRequired)
                     return "Restart needed for " + RestartSteps +
                         ". After signing in, reopen nav-win and click Apply and verify.";
                 if (Steps.Any(step => step.Status == "Failed" || step.Status == "Action" || step.Status == "BitLockerSetup"))
                     return "Review the items that need attention, then click Apply and verify to retry.";
+                if (Steps.Any(step => step.Status == "Skipped"))
+                    return "Installation finished with skipped steps. Click Apply and verify to retry them.";
                 if (Steps.All(step => step.Status == "Ready" || step.Status == "Completed" || step.Status == "Review") &&
                     Steps.Any(step => step.Status == "Review"))
                     return "Review device encryption in Windows Settings.";
@@ -42,11 +52,17 @@ namespace NavWin
         }
 
         public static async Task<PilotPreview> RunAsync(string appDirectory, string selection, bool apply,
-            IProgress<string> progress, RecipePreferences preferences, bool resuming = false)
+            IProgress<string> progress, RecipePreferences preferences, bool resuming = false,
+            InstallControls controls = null)
         {
-            var result = await ReadResultAsync<PilotPreview>(appDirectory, "-Selected " + selection +
-                (apply ? " -Apply -Verify -ResultJson" : " -PreviewJson") + " -ReadPreferences" +
-                (resuming ? " -ResumingPreferences" : ""), progress, preferences).ConfigureAwait(false);
+            PilotPreview result;
+            using (controls)
+            {
+                result = await ReadResultAsync<PilotPreview>(appDirectory, "-Selected " + selection +
+                    (apply ? " -Apply -Verify -ResultJson" : " -PreviewJson") + " -ReadPreferences" +
+                    (resuming ? " -ResumingPreferences" : "") + (controls == null ? "" : " -ControlPipe " + controls.Name),
+                    progress, preferences).ConfigureAwait(false);
+            }
             if (result?.Steps == null || result.Steps.Any(step => step == null))
                 throw new InvalidOperationException("The runner returned an incomplete result.");
             return result;
@@ -137,6 +153,62 @@ namespace NavWin
         }
     }
 
+    internal sealed class InstallControls : IDisposable
+    {
+        private readonly object gate = new object();
+        private readonly NamedPipeServerStream pipe;
+        private readonly Task connection;
+        private bool disposed;
+
+        public string Name { get; } = "nav-win-" + Guid.NewGuid().ToString("N");
+
+        public InstallControls()
+        {
+            var security = new PipeSecurity();
+            using (var identity = WindowsIdentity.GetCurrent())
+                security.AddAccessRule(new PipeAccessRule(identity.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            pipe = new NamedPipeServerStream(Name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 0, 4096, security);
+            connection = AcceptConnectionAsync();
+        }
+
+        public bool IsConnected
+        {
+            get { lock (gate) return !disposed && connection.Status == TaskStatus.RanToCompletion && pipe.IsConnected; }
+        }
+
+        private async Task AcceptConnectionAsync()
+        {
+            try { await pipe.WaitForConnectionAsync().ConfigureAwait(false); }
+            catch (ObjectDisposedException) { }
+            catch (IOException) { }
+        }
+
+        public bool Send(string command)
+        {
+            lock (gate)
+            {
+                if (!IsConnected) return false;
+                try
+                {
+                    var message = Encoding.UTF8.GetBytes(command + "\n");
+                    pipe.Write(message, 0, message.Length);
+                    return true;
+                }
+                catch (IOException) { return false; }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                disposed = true;
+                pipe.Dispose();
+            }
+        }
+    }
+
     [DataContract]
     internal sealed class InstalledApp
     {
@@ -145,16 +217,40 @@ namespace NavWin
     }
 
     [DataContract]
-    internal sealed class PreviewStep
+    internal sealed class PreviewStep : INotifyPropertyChanged
     {
+        private string status;
+        private string[] details;
+
+        public event PropertyChangedEventHandler PropertyChanged;
+
         [DataMember(IsRequired = true)]
         public string Name { get; set; }
 
         [DataMember(IsRequired = true)]
-        public string Status { get; set; }
+        public string Status
+        {
+            get => status;
+            set
+            {
+                status = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(StatusLabel)));
+            }
+        }
 
         [DataMember(IsRequired = true)]
-        public string[] Details { get; set; }
+        public string[] Details
+        {
+            get => details;
+            set
+            {
+                details = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Detail)));
+            }
+        }
+
+        public void AddDetail(string detail) =>
+            Details = (Details ?? Array.Empty<string>()).Concat(new[] { detail }).ToArray();
 
         [DataMember] public bool IsConfiguration { get; set; }
 
@@ -180,6 +276,7 @@ namespace NavWin
                     case "Review": return "Review in Settings";
                     case "Restart": return "Awaiting restart";
                     case "Blocked": return "Skipped";
+                    case "Skipped": return "Skipped";
                     case "Deferred": return "After restart";
                     case "Failed": return "Failed";
                     case "BitLockerSetup": return "Setup available";

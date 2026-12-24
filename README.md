@@ -18,7 +18,8 @@ The offline pilot baseline is **Windows 11 26H2 Enterprise x64**. nav-win accept
 
 - **One approved restart when possible.** Finish every selected change that can safely run before reboot, then explain what is ready and offer **Restart now** or **Later**.
 - **Automatic resume after sign-in.** Reopen nav-win for the same account, verify completed steps, and continue the saved plan. If the bundle is missing, show how to reconnect it.
-- **Detailed installation progress.** Show overall progress, the current action, and each step's status. Make installer results, exit codes, skipped steps, and retry instructions easy to inspect.
+- **Detailed installation progress.** Overall progress stays visible while you scroll through per-step details, including PowerShell commands and installer exit codes.
+- **Pause, skip, and reapply.** Pause after the current step, then resume or use **Back** to change the plan. **Apply and verify** reuses compatible installed apps. **Skip** appears when an app has been active for 30 seconds. Windows servicing may need to finish an operation already in progress.
 
 See [Project decisions](DECISIONS.md) for scope, architecture, and the proposed app catalog, and [Roadmap](ROADMAP.md) for milestones and acceptance criteria.
 
@@ -36,9 +37,9 @@ The builder verifies the staged installers and puts the app and its verified pay
 2. On **Configuration**, review the selected settings, enter your Git identity if desired, and import or export profiles.
 3. On **Installation and verification**, review the preview and click **Apply and verify**. If Windows needs a restart, choose **Restart now** or **Later**. Keep the bundle at the same path and sign back in to the same account so nav-win can resume. If Docker Desktop needs first-run setup, open it, complete its setup, and wait for the engine to start before retrying.
 
-All apps are optional. Selecting Ubuntu or Docker Desktop also selects WSL 2. **Codex CLI (online)** and **OpenCode CLI (online)** require internet access when installing. If npm is missing, select **Node.js 26.15.1** alongside OpenCode.
+All apps are optional. Selecting Ubuntu or Docker Desktop also selects WSL 2. **Codex CLI (online)** and **OpenCode CLI (online)** require internet access when installing. Each online installer has a two-minute limit. If an online install fails, nav-win reports it and continues with independent steps. Click **Apply and verify** to retry. If npm is missing, select **Node.js 26.15.1** alongside OpenCode.
 
-The bundle includes the Visual C++ Redistributable for OBS Studio and .NET Desktop Runtime 10 for HandBrake.
+The bundle includes the Visual C++ Redistributable for OBS Studio and the .NET 10 SDK ZIP, which includes the Desktop Runtime for HandBrake. nav-win reuses an existing .NET 10 SDK and Desktop Runtime when both are available in the x64 .NET installation. Python 3.15.3 uses the Python Install Manager, x64 runtime archive, and release manifest listed in [the pilot manifest](pilot/packages.json).
 
 Select **T3 Code** to install its desktop client. Whenever the desktop client is installed, nav-win automatically configures the `t3` command, runs `t3 up --lan --yes`, and allows inbound TCP from the local subnet. If provisioning adds `t3` to your user `PATH`, sign out and back in to refresh it. The desktop client uses the background service, and remote clients pair with a code.
 

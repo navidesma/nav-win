@@ -16,7 +16,7 @@
     <Reference Include="System.Management" />
     <Reference Include="System.Security" />
     <Reference Include="Microsoft.CSharp" />
-    <Content Include="..\pilot\Invoke-OfflinePilot.ps1;..\pilot\RecipeConfiguration.ps1;..\pilot\Initialize-PasswordBitLocker.ps1;..\pilot\BitLockerPolicy.ps1;..\pilot\packages.json">
+    <Content Include="..\pilot\Invoke-OfflinePilot.ps1;..\pilot\InstallRun.ps1;..\pilot\RecipeConfiguration.ps1;..\pilot\Initialize-PasswordBitLocker.ps1;..\pilot\BitLockerPolicy.ps1;..\pilot\packages.json">
       <Link>pilot\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

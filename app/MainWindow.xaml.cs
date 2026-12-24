@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace NavWin
@@ -23,6 +25,14 @@ namespace NavWin
         private bool initialized;
         private bool applying;
         private bool busy;
+        private InstallControls installControls;
+        private PreviewStep activeApp;
+        private readonly Stopwatch appElapsed = new Stopwatch();
+        private readonly DispatcherTimer skipTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private bool pauseRequested;
+        private bool runPaused;
+        private bool skipRequested;
+        private bool editingPausedRun;
         private readonly TaskbarIcon taskbarIcon = new TaskbarIcon();
         private RecipePreferences preferences = new RecipePreferences();
         private enum WizardPage { Apps, Configuration, Install }
@@ -115,6 +125,7 @@ namespace NavWin
         public MainWindow()
         {
             InitializeComponent();
+            skipTimer.Tick += (_, __) => UpdateInstallControls();
             ShowPage(WizardPage.Apps);
             Loaded += async (_, __) =>
             {
@@ -133,6 +144,7 @@ namespace NavWin
                         if (pending && (string.IsNullOrEmpty(plan.Selection) || plan.Result.Steps == null))
                             throw new InvalidDataException("The pending plan is incomplete.");
                         afterRestart = pending && plan.Boot != SavedPlan.CurrentBoot();
+                        if (afterRestart && plan.Result.Paused) pending = afterRestart = false;
                     }
                     catch (Exception error) when (IsRunError(error))
                     {
@@ -207,8 +219,21 @@ namespace NavWin
                 if (required) wsl.IsChecked = true;
                 wsl.IsEnabled = !required;
             }
-            BackButton.IsEnabled = NextButton.IsEnabled = ApplyButton.IsEnabled = initialized && !busy;
+            NextButton.IsEnabled = ApplyButton.IsEnabled = initialized && !busy;
+            BackButton.IsEnabled = initialized && (!busy || (runPaused && pauseRequested && !editingPausedRun));
             RestartActions.IsEnabled = !busy;
+            UpdateInstallControls();
+        }
+
+        private void UpdateInstallControls()
+        {
+            InstallActions.Visibility = installControls != null ? Visibility.Visible : Visibility.Collapsed;
+            PauseButton.Content = runPaused ? "_Resume" : "_Pause";
+            PauseButton.IsEnabled = installControls?.IsConnected == true && pauseRequested == runPaused && !editingPausedRun;
+            SkipButton.Visibility = activeApp != null && !runPaused && appElapsed.Elapsed.TotalSeconds >= 30
+                ? Visibility.Visible : Visibility.Collapsed;
+            SkipButton.IsEnabled = !skipRequested;
+            SkipButton.Content = skipRequested ? "Skip requested…" : "_Skip " + activeApp?.Name;
         }
 
         private void ShowPage(WizardPage target)
@@ -272,8 +297,35 @@ namespace NavWin
                 sandbox == "Absent" ? "Disabled" : "Feature status unavailable";
         }
 
-        private void Back_Click(object sender, RoutedEventArgs e) =>
+        private void Back_Click(object sender, RoutedEventArgs e)
+        {
+            if (runPaused)
+            {
+                if (installControls?.Send("Edit") != true) return;
+                editingPausedRun = true;
+                Summary.Text = "Opening the plan for changes…";
+                UpdateButtons();
+                return;
+            }
             ShowPage(page == WizardPage.Install ? WizardPage.Configuration : WizardPage.Apps);
+        }
+
+        private void Pause_Click(object sender, RoutedEventArgs e)
+        {
+            bool resume = runPaused;
+            if (installControls?.Send(resume ? "Resume" : "Pause") != true) return;
+            pauseRequested = !resume;
+            Summary.Text = resume ? "Continuing installation…" : "Pausing after the current step.";
+            UpdateButtons();
+        }
+
+        private void Skip_Click(object sender, RoutedEventArgs e)
+        {
+            if (activeApp == null || installControls?.Send("Skip\t" + activeApp.Name) != true) return;
+            skipRequested = true;
+            Summary.Text = "Skip requested. Windows may need time to finish a setup operation already in progress.";
+            UpdateInstallControls();
+        }
 
         private async void Next_Click(object sender, RoutedEventArgs e)
         {
@@ -377,7 +429,8 @@ namespace NavWin
             UpdateButtons();
             Summary.Text = apply ? "Starting installation and verification…" : "Checking this PC and the local bundle…";
             Packages.ItemsSource = null;
-            ProgressPanel.Visibility = Visibility.Collapsed;
+            OverallProgress.Value = 0;
+            ProgressText.Text = "Preparing the installation plan…";
             OperationProgress.Visibility = Visibility.Collapsed;
             try
             {
@@ -401,38 +454,76 @@ namespace NavWin
                 foreach (var name in new[] { "WSL", "Ubuntu", "Docker", "Git" }.Where(names.Contains).ToArray())
                     names.Add(name + " verification");
                 if (postgres) names.Add("PostgreSQL");
-                var progressRows = names.Select(name => new PreviewStep { Name = name, Status = "Queued" }).ToArray();
-                ProgressPanel.Visibility = Visibility.Visible;
+                var progressRows = new ObservableCollection<PreviewStep>(
+                    names.Select(name => new PreviewStep { Name = name, Status = "Queued" }));
+                Packages.ItemsSource = progressRows;
                 ShowProgress(progressRows);
+                var controls = new InstallControls();
+                installControls = controls;
+                Summary.Text = "";
+                skipTimer.Start();
+                UpdateButtons();
                 var progress = new Progress<string>(message =>
                 {
-                    var fields = message.Split(new[] { '\t' }, 2);
-                    if (fields.Length != 2) return;
+                    if (installControls != controls) return;
+                    var fields = message.Split(new[] { '\t' }, 3);
+                    if (fields.Length < 2) return;
+                    string status = fields[0];
+                    if (status == "Paused" || status == "Resumed")
+                    {
+                        runPaused = pauseRequested = status == "Paused";
+                        Summary.Text = runPaused ? "Paused. Resume here or go back to change the plan." : "";
+                        ShowProgress(progressRows);
+                        UpdateButtons();
+                        return;
+                    }
                     var row = progressRows.FirstOrDefault(step => step.Name == fields[1]);
-                    if (row == null) return;
-                    row.Status = fields[0] == "Ready" ? "Completed" : fields[0];
-                    if (row.IsActive) Summary.Text = row.Name + " — " + row.StatusLabel;
+                    if (row == null)
+                    {
+                        row = new PreviewStep { Name = fields[1], Status = "Queued" };
+                        progressRows.Add(row);
+                    }
+                    string detail = fields.Length == 3 ? fields[2] : "";
+                    if (status == "Detail")
+                    {
+                        row.AddDetail(detail);
+                        return;
+                    }
+                    row.Status = status == "Ready" ? "Completed" : status;
+                    if (detail == "App")
+                    {
+                        activeApp = row;
+                        skipRequested = false;
+                        appElapsed.Restart();
+                    }
+                    else if (activeApp == row && !row.IsActive)
+                    {
+                        activeApp = null;
+                        if (skipRequested && !pauseRequested) Summary.Text = "";
+                        skipRequested = false;
+                    }
                     ShowProgress(progressRows);
+                    UpdateInstallControls();
                 });
-                var result = await PilotPreview.RunAsync(AppDomain.CurrentDomain.BaseDirectory, selection, true, progress, preferences, resuming);
-                ShowResult(result, apply);
-                if (apply)
+                var result = await PilotPreview.RunAsync(AppDirectory, selection, true, progress, preferences, resuming, controls);
+                ClearInstallControls();
+                try
                 {
-                    try
-                    {
-                        SavedPlan.Save(selection, boot, result, preferences);
-                        SavedPlan.UpdateLogonTask(result.RestartRequired);
-                        if (result.RestartRequired)
-                            Summary.Text = "Restart needed for " + result.RestartSteps +
-                                ". nav-win will continue at your next sign-in after restarting.";
-                    }
-                    catch (Exception error) when (IsRunError(error))
-                    {
-                        Summary.Text += " Could not update automatic resume. " + error.Message;
-                    }
+                    KeepPendingRestarts(result, boot);
+                    ShowResult(result, true);
+                    SavedPlan.Save(selection, boot, result, preferences);
+                    SavedPlan.UpdateLogonTask(result.RestartRequired && !result.Paused);
+                    if (result.RestartRequired && !result.Paused)
+                        Summary.Text = "Restart needed for " + result.RestartSteps +
+                            ". nav-win will continue at your next sign-in after restarting.";
+                }
+                catch (Exception error) when (IsRunError(error))
+                {
+                    ShowResult(result, true);
+                    Summary.Text += " Could not update automatic resume. " + error.Message;
                 }
                 int bitLockerIndex = Array.FindIndex(result.Steps, step => step.Status == "BitLockerSetup");
-                if (!result.RestartRequired && bitLockerIndex >= 0)
+                if (!result.Paused && !result.RestartRequired && bitLockerIndex >= 0)
                 {
                     var wizard = new BitLockerWindow { Owner = this };
                     wizard.ShowDialog();
@@ -455,11 +546,38 @@ namespace NavWin
             }
             finally
             {
+                ClearInstallControls();
                 applying = false;
                 busy = false;
                 OperationProgress.Visibility = Visibility.Collapsed;
-                UpdateButtons();
+                bool openConfiguration = editingPausedRun;
+                editingPausedRun = false;
+                if (openConfiguration) ShowPage(WizardPage.Configuration);
+                else UpdateButtons();
             }
+        }
+
+        private void ClearInstallControls()
+        {
+            installControls = null;
+            activeApp = null;
+            pauseRequested = runPaused = skipRequested = false;
+            skipTimer.Stop();
+            UpdateButtons();
+        }
+
+        private static void KeepPendingRestarts(PilotPreview result, string boot)
+        {
+            SavedPlan previous;
+            try { previous = SavedPlan.Read(); }
+            catch (Exception error) when (IsRunError(error)) { return; }
+            if (previous?.Boot != boot || previous.Result?.RestartRequired != true) return;
+            var currentRestarts = result.Steps.Where(step => step.Status == "Restart").Select(step => step.Name);
+            var pending = (previous.Result.Steps ?? Array.Empty<PreviewStep>()).Where(step =>
+                step?.Status == "Restart" && !currentRestarts.Contains(step.Name)).ToArray();
+            var names = pending.Select(step => step.Name);
+            result.Steps = result.Steps.Where(step => !names.Contains(step.Name)).Concat(pending).ToArray();
+            result.RestartRequired |= pending.Length > 0;
         }
 
         private void ShowResult(PilotPreview result, bool applied)
@@ -468,23 +586,28 @@ namespace NavWin
             {
                 foreach (var step in result.Steps.Where(step => step.Status == "Ready"))
                     step.Status = "Completed";
-                ProgressPanel.Visibility = Visibility.Visible;
                 ShowProgress(result.Steps);
             }
-            else Packages.ItemsSource = result.Steps;
+            else
+            {
+                OverallProgress.Maximum = Math.Max(1, result.Steps.Length);
+                OverallProgress.Value = 0;
+                ProgressText.Text = result.Steps.Length == 0 ? "No steps selected" : result.Steps.Length + " steps in the plan";
+            }
+            Packages.ItemsSource = result.Steps;
             Summary.Text = result.Summary;
             RestartActions.Visibility = result.RestartRequired ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void ShowProgress(PreviewStep[] steps)
+        private void ShowProgress(ICollection<PreviewStep> steps)
         {
             int reviewed = steps.Count(step => !step.IsActive && step.Status != "Queued");
-            OverallProgress.Maximum = steps.Length;
+            OverallProgress.Maximum = Math.Max(1, steps.Count);
             OverallProgress.Value = reviewed;
-            ProgressText.Text = reviewed + " of " + steps.Length + " steps processed";
-            OperationProgress.Visibility = steps.Any(step => step.IsActive) ? Visibility.Visible : Visibility.Collapsed;
-            Packages.ItemsSource = null;
-            Packages.ItemsSource = steps;
+            var active = steps.FirstOrDefault(step => step.IsActive);
+            ProgressText.Text = reviewed + " of " + steps.Count + " steps processed" +
+                (active == null ? "" : " · " + active.Name + " · " + active.StatusLabel);
+            OperationProgress.Visibility = active != null ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private static bool IsRunError(Exception error) =>

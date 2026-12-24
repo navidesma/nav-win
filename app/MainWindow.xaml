@@ -174,20 +174,23 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <ScrollViewer x:Name="InstallPage" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-                <StackPanel Margin="28,20,28,16">
+            <DockPanel x:Name="InstallPage" Visibility="Collapsed">
+                <StackPanel DockPanel.Dock="Top" Margin="28,20,28,12">
                     <TextBlock Text="Installation and verification" Style="{StaticResource PageTitle}" />
-                    <TextBlock Text="Review the plan, then apply it. PostgreSQL setup runs last when selected."
-                               Foreground="#465775" TextWrapping="Wrap" Margin="0,0,0,14" />
-                    <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="0,0,0,16">
-                        <TextBlock x:Name="ProgressText" Margin="0,0,0,5" />
-                        <ProgressBar x:Name="OverallProgress" Height="8"
-                                     AutomationProperties.Name="Overall provisioning progress" />
-                        <ProgressBar x:Name="OperationProgress" Height="4" Margin="0,5,0,0"
-                                     Visibility="Collapsed" IsIndeterminate="True"
-                                     AutomationProperties.Name="Current operation progress" />
-                    </StackPanel>
-                    <ItemsControl x:Name="Packages">
+                    <TextBlock x:Name="ProgressText" Margin="0,0,0,5" TextWrapping="Wrap" />
+                    <ProgressBar x:Name="OverallProgress" Height="8"
+                                 AutomationProperties.Name="Overall provisioning progress" />
+                    <ProgressBar x:Name="OperationProgress" Height="4" Margin="0,5,0,0"
+                                 Visibility="Collapsed" IsIndeterminate="True"
+                                 AutomationProperties.Name="Current operation progress" />
+                    <WrapPanel x:Name="InstallActions" Visibility="Collapsed" Margin="0,8,0,0">
+                        <Button x:Name="PauseButton" Content="_Pause" Padding="10,5" Click="Pause_Click" />
+                        <Button x:Name="SkipButton" Content="_Skip this app" Padding="10,5" Margin="8,0,0,0"
+                                Visibility="Collapsed" Click="Skip_Click" />
+                    </WrapPanel>
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="Packages" Margin="28,0,28,16">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Border Style="{StaticResource Card}" Margin="0,0,0,9" Padding="14,10">
@@ -201,14 +204,16 @@
                                             <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold"
                                                        VerticalAlignment="Center" TextWrapping="Wrap" />
                                         </DockPanel>
-                                        <TextBlock Text="{Binding Detail}" Foreground="#465775" Margin="0,5,0,0" TextWrapping="Wrap" />
+                                        <TextBox Text="{Binding Detail, Mode=OneWay}" Foreground="#465775"
+                                                 Margin="0,5,0,0" Padding="0" BorderThickness="0" Background="Transparent"
+                                                 TextWrapping="Wrap" IsReadOnly="True" AutomationProperties.Name="Step details" />
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
-                </StackPanel>
-            </ScrollViewer>
+                </ScrollViewer>
+            </DockPanel>
         </Grid>
     </DockPanel>
 </Window>

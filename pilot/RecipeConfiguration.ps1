@@ -20,6 +20,7 @@ function Get-RecipeCommand([string[]]$names, [string]$application) {
 }
 
 function Invoke-RecipeCommand([string]$tool, [string[]]$arguments) {
+    if ($stepCanSkip) { return Invoke-InstallCommand $tool $arguments }
     $output = & $tool @arguments
     $code = $LASTEXITCODE
     Write-StepDetail "$(Split-Path -Leaf $tool) returned exit code $code."
@@ -44,20 +45,20 @@ function Set-GitPreference([string]$key, [string]$value) {
         Write-StepDetail "Proposed after Git setup: $value"
         return 'Planned'
     }
-    if ($result.Git -in 'Restart', 'Failed', 'Action') {
+    if ($result.Git -in 'Restart', 'Failed', 'Action', 'Skipped') {
         Write-StepDetail 'Complete Git setup before applying Git preferences.'
         return 'Blocked'
     }
     $git = Find-GitExecutable
     if (!$git) { throw [IO.FileNotFoundException]::new('Select Git in Components to install it from the offline bundle.') }
-    $old = & $git config --global --get $key
-    if ($LASTEXITCODE -notin 0, 1) { throw "Git could not read $key." }
+    # Git must not inherit the input pipe used by Pause, Resume, and Skip.
+    $old = Invoke-InstallCommand $git @('config', '--global', '--get', $key) 15 -SuccessCodes 0,1
     $currentValue = if ($old) { $old } else { 'Not set' }
     Write-StepDetail "Current: $currentValue"
     Write-StepDetail "Proposed: $value"
     if ($old -ceq $value) { return 'Ready' }
     if (!$Apply) { return 'Planned' }
-    Invoke-RecipeCommand $git @('config', '--global', '--', $key, $value) | Out-Null
+    Invoke-InstallCommand $git @('config', '--global', '--', $key, $value) 15 | Out-Null
     return 'Ready'
 }
 
@@ -272,6 +273,8 @@ function Enable-RecipeSandbox {
     }
     if ($blocked) { return 'Action' }
     if (!$Apply) { return 'Planned' }
+    Assert-StepContinues
+    Write-StepDetail "PowerShell: Enable-WindowsOptionalFeature -Online -FeatureName '$name' -All -NoRestart"
     $enabled = Enable-WindowsOptionalFeature -Online -FeatureName $name -All -NoRestart -WarningAction SilentlyContinue
     Save-AppInstallReceipt 'sandbox' -PendingRestart:($enabled.RestartNeeded)
     if ($enabled.RestartNeeded) { return 'Restart' }

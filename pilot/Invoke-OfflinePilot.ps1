@@ -12,7 +12,9 @@ param(
     [ValidatePattern('^(None|[A-Za-z0-9]+(,[A-Za-z0-9]+)*)$')]
     [string]$Selected = 'None',
     [switch]$ReadPreferences,
-    [switch]$ResumingPreferences
+    [switch]$ResumingPreferences,
+    [ValidatePattern('^nav-win-[0-9a-f]{32}$')]
+    [string]$ControlPipe
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +36,10 @@ if ($PreviewJson -and $Apply) {
     throw '-PreviewJson is only available for read-only previews.'
 }
 if ($Verify -and !$Apply) { throw '-Verify requires -Apply.' }
+if ($ControlPipe -and !($Apply -and $ResultJson -and $ReadPreferences)) {
+    throw '-ControlPipe requires -Apply, -ResultJson and -ReadPreferences.'
+}
+$InteractiveControl = [bool]$ControlPipe
 
 $structured = $PreviewJson -or $ResultJson
 $selection = $Selected.Split(',')
@@ -41,8 +47,17 @@ foreach ($id in $selection) {
     if ($id -ne 'None' -and !$packages.PSObject.Properties[$id].Value.name) { throw "Unknown component: $id" }
     if ($id -eq 'None' -and $selection.Count -gt 1) { throw 'None must be selected by itself.' }
 }
+. (Join-Path $PSScriptRoot 'InstallRun.ps1')
 $preferences = if ($ReadPreferences) {
     [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())) | ConvertFrom-Json
+}
+if ($InteractiveControl) {
+    # Native commands inherit stdin. Keep pending control reads on a separate pipe.
+    $connection = [IO.Pipes.NamedPipeClientStream]::new('.', $ControlPipe, [IO.Pipes.PipeDirection]::In,
+        [IO.Pipes.PipeOptions]::Asynchronous)
+    $connection.Connect(5000)
+    $controlReader = [IO.StreamReader]::new($connection, [Text.Encoding]::UTF8)
+    $script:controlRead = $controlReader.ReadLineAsync()
 }
 . (Join-Path $PSScriptRoot 'RecipeConfiguration.ps1')
 $configuration = Get-RecipeActions
@@ -89,6 +104,13 @@ function Get-InstalledAppIdentity([string]$id) {
             $opencode = Find-ExistingCli @('opencode.exe', 'opencode.cmd')
             if (!$opencode) { $opencode = Join-Path $env:APPDATA 'npm\opencode.cmd' }
             return Get-InstalledFileIdentity $opencode
+        }
+        'python' {
+            $legacy = Get-RegisteredPackage $packages.python
+            if ($legacy) {
+                return "$($legacy.PSPath)|$($legacy.DisplayVersion)|$($legacy.InstallDate)|$($legacy.InstallLocation)"
+            }
+            return Get-InstalledFileIdentity (Find-PythonRuntime)
         }
         default {
             $registration = Get-RegisteredPackage $packages.$id
@@ -140,21 +162,25 @@ function Get-AppInventory {
 function Write-StepDetail([string]$message) {
     if ($structured) { $stepDetails.Add($message) }
     else { Write-Host $message }
+    if ($ResultJson) {
+        foreach ($line in $message -split '\r\n|\n|\r') { Write-StepProgress 'Detail' $stepName $line }
+    }
 }
 
 function Write-StepOutput {
     process {
-        if ($structured) { $stepDetails.Add([string]$_) }
-        else { $_ | Out-Host }
+        Write-StepDetail ([string]$_)
     }
 }
 
-function Write-StepProgress([string]$status, [string]$name = $stepName) {
-    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $status`t$name") }
+function Write-StepProgress([string]$status, [string]$name = $stepName, [string]$detail) {
+    if ($ResultJson) { [Console]::Error.WriteLine("NAVWIN_PROGRESS $status`t$name`t$detail") }
 }
 
 function Set-SkippedStep([string]$name, [string]$detail, [string]$status = 'Blocked') {
+    if (!(Wait-InstallBoundary)) { return 'Queued' }
     $stepDetailsByName[$name] = @($detail)
+    Write-StepProgress 'Detail' $name $detail
     Write-StepProgress $status $name
     return $status
 }
@@ -164,9 +190,11 @@ function Get-VerifiedPayload($package) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
         throw [System.IO.FileNotFoundException]::new("Missing payload: $path. Reconnect the bundle and click Apply and verify.")
     }
+    if ($Apply) { Write-StepDetail "Verifying $($package.file)." }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $package.sha256) {
         throw "SHA-256 mismatch: $path"
     }
+    Assert-StepContinues
     return $path
 }
 
@@ -179,13 +207,26 @@ function Get-FileVersion([string]$path) {
 }
 
 function Get-ExitCode([string]$file, [string[]]$arguments, [switch]$WaitForInstallerOnly) {
-    $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait:(!$WaitForInstallerOnly) -PassThru
-    if ($WaitForInstallerOnly) { $process.WaitForExit() }
-    Write-StepDetail "$(Split-Path -Leaf $file) returned exit code $($process.ExitCode)."
-    if ($process.ExitCode -notin 0, 3010) {
-        throw "$(Split-Path -Leaf $file) returned exit code $($process.ExitCode)."
+    Assert-StepContinues
+    $quotedFile = "'" + $file.Replace("'", "''") + "'"
+    $quotedArguments = ($arguments | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ', '
+    $command = "Start-Process -FilePath $quotedFile -ArgumentList @($quotedArguments) -PassThru"
+    if (!$WaitForInstallerOnly) { $command += ' -Wait' }
+    Write-StepDetail "PowerShell: $command"
+    if ($InteractiveControl -and !$WaitForInstallerOnly) {
+        # Keep Start-Process -Wait's process-tree behavior while the runner polls the wizard.
+        $shellCommand = '$ErrorActionPreference = "Stop"; $installer = ' + $command + '; exit $installer.ExitCode'
+        $code = (Invoke-InstallShell $shellCommand 0 -LiveOutput).ExitCode
+    } else {
+        $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait:(!$WaitForInstallerOnly) -PassThru
+        try { $code = Wait-InstallProcess $process 0 }
+        finally { $process.Dispose() }
     }
-    return $process.ExitCode
+    Write-StepDetail "$(Split-Path -Leaf $file) returned exit code $code."
+    if ($code -notin 0, 3010) {
+        throw "$(Split-Path -Leaf $file) returned exit code $code."
+    }
+    return $code
 }
 
 function Set-RebootMarker([string]$name) {
@@ -235,17 +276,26 @@ function Invoke-WslStep {
         return 'Planned'
     }
 
-    Set-RebootMarker 'RebootBoot'
+    $code = 0
     if (!$version) {
         Write-StepProgress 'Installing'
         $msi = Join-Path $env:SystemRoot 'System32\msiexec.exe'
         $code = Get-ExitCode $msi @('/i', ('"{0}"' -f $installer), '/qn', '/norestart')
         Save-AppInstallReceipt 'wsl' -PendingRestart:($code -eq 3010)
     }
+    if ($code -eq 3010) { Set-RebootMarker 'RebootBoot' }
     if ($feature -eq 'Disabled') {
+        if (Test-SkipRequested) {
+            # Keep the installer's restart request even if feature setup was skipped.
+            if ($code -ne 3010) { Assert-StepContinues }
+            Write-StepDetail 'Windows must restart to finish the WSL installer. Virtual Machine Platform setup was skipped.'
+            return 'Restart'
+        }
         Write-StepProgress 'Configuring'
+        Write-StepDetail 'PowerShell: Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart'
         Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart -WarningAction SilentlyContinue | Out-Null
     }
+    Set-RebootMarker 'RebootBoot'
     Write-StepDetail 'Restart Windows, sign in as the same user, and reopen nav-win.'
     return 'Restart'
 }
@@ -263,9 +313,7 @@ function Invoke-UbuntuStep {
         if (!$Apply) { Write-StepDetail "Plan: install $name from the local image."; return 'Planned' }
         $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
         Write-StepProgress 'Installing'
-        & $wsl --install --from-file $path --no-launch | Write-StepOutput
-        if ($LASTEXITCODE -ne 0) { throw "Ubuntu installation returned exit code $LASTEXITCODE." }
-        Write-StepDetail 'Ubuntu installation returned exit code 0.'
+        Invoke-InstallCommand $wsl @('--install', '--from-file', $path, '--no-launch') -LiveOutput
         $distro = Get-UbuntuRegistration
         Save-AppInstallReceipt 'ubuntu'
     } else {
@@ -311,7 +359,7 @@ function Invoke-GitStep {
 function Invoke-GitVerification {
     $git = Find-GitExecutable
     if (!$git) { throw 'Git could not be found after setup.' }
-    $version = Invoke-RecipeCommand $git @('--version')
+    $version = Invoke-InstallCommand $git @('--version') 15
     if ($version -notmatch '^git version \d+\.\d+') { throw 'Git did not report a recognizable version.' }
     Write-StepDetail "$version at $git"
     return 'Ready'
@@ -450,34 +498,42 @@ function Invoke-GreenshotStep {
 function Invoke-CodexStep {
     $bin = Join-Path $env:LOCALAPPDATA 'Programs\OpenAI\Codex\bin'
     $codex = Join-Path $bin 'codex.exe'
-    if (!(Test-Path -LiteralPath $codex -PathType Leaf)) {
-        $existing = Find-ExistingCli @('codex.exe', 'codex.cmd')
-        if ($existing) {
-            Write-StepDetail "Detected Codex on PATH at $existing."
-            if (!$Apply) { return 'Ready' }
+    $standalone = Test-Path -LiteralPath $codex -PathType Leaf
+    $existing = if ($standalone) { $codex } else { Find-ExistingCli @('codex.exe', 'codex.cmd') }
+    if ($existing) {
+        Write-StepDetail "Detected Codex at $existing."
+        if ($Apply) {
             try {
-                Invoke-RecipeCommand $existing @('--version') | Write-StepOutput
-                return 'Ready'
-            } catch { Write-StepDetail 'That Codex command could not be reused. Setup will use the standalone installer.' }
+                Invoke-InstallCommand $existing @('--version') 15 | Write-StepOutput
+            } catch [OperationCanceledException] { throw }
+            catch {
+                Write-StepDetail "Codex could not start. $($_.Exception.Message) Trying the standalone installer."
+                $existing = $null
+            }
         }
-        Write-StepDetail 'Codex CLI requires internet access to install from OpenAI.'
-        if (!$Apply) { return 'Planned' }
-        Write-StepProgress 'Installing'
-        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $command = '$ErrorActionPreference = ''Stop''; $env:CODEX_NON_INTERACTIVE = ''1''; Invoke-RestMethod -TimeoutSec 30 https://chatgpt.com/codex/install.ps1 | Invoke-Expression'
-        try {
-            Invoke-RecipeCommand $powershell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $command) |
-                Write-StepOutput
-        } catch {
-            Write-StepDetail 'Codex setup failed. Confirm internet access to OpenAI and retry.'
-            return 'Action'
+        if ($existing) {
+            if ($standalone) { return Add-RecipeUserPath $bin }
+            return 'Ready'
         }
-        Save-AppInstallReceipt 'codex'
+    }
+
+    Write-StepDetail 'Codex CLI requires internet access to install from OpenAI.'
+    if (!$Apply) { return 'Planned' }
+    Write-StepProgress 'Installing'
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $command = '$ErrorActionPreference = ''Stop''; $env:CODEX_NON_INTERACTIVE = ''1''; Invoke-RestMethod -TimeoutSec 30 https://chatgpt.com/codex/install.ps1 | Invoke-Expression'
+    try {
+        Invoke-InstallCommand $powershell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $command) 120 -LiveOutput
+    } catch [OperationCanceledException] { throw }
+    catch {
+        Write-StepDetail "Codex setup could not finish. $($_.Exception.Message) Confirm internet access to OpenAI and retry."
+        return 'Action'
     }
     if (!(Test-Path -LiteralPath $codex -PathType Leaf)) {
         throw 'The OpenAI installer did not provide codex.exe in the standalone install directory.'
     }
-    Invoke-RecipeCommand $codex @('--version') | Write-StepOutput
+    Invoke-InstallCommand $codex @('--version') 15 | Write-StepOutput
+    Save-AppInstallReceipt 'codex'
     return Add-RecipeUserPath $bin
 }
 
@@ -493,24 +549,40 @@ function Find-ExistingCli([string[]]$names) {
 }
 
 function Invoke-OpenCodeStep {
-    $marker = if (Test-Path -LiteralPath $stateKey) { (Get-ItemProperty -LiteralPath $stateKey).OpenCodeNodeRebootBoot }
-    if ($marker -eq $boot) {
+    $state = if (Test-Path -LiteralPath $stateKey) { Get-ItemProperty -LiteralPath $stateKey }
+    if ($state.nodejsRebootBoot -eq $boot -or $state.OpenCodeNodeRebootBoot -eq $boot) {
         Write-StepDetail 'Restart Windows to finish Node.js setup before installing OpenCode.'
         return 'Restart'
     }
-    if ($Apply -and $marker) { Remove-ItemProperty -LiteralPath $stateKey -Name OpenCodeNodeRebootBoot }
+    if ($Apply -and $state.OpenCodeNodeRebootBoot) { Remove-ItemProperty -LiteralPath $stateKey -Name OpenCodeNodeRebootBoot }
 
     $npm = Find-OpenCodeNpm
     if ($npm) {
-        $prefix = Invoke-RecipeCommand $npm @('prefix', '--global')
+        try {
+            $prefix = Invoke-InstallCommand $npm @('prefix', '--global') 15 |
+                Where-Object { $_.Trim() } | Select-Object -Last 1
+            if (!$prefix -or ![IO.Path]::IsPathRooted($prefix)) {
+                throw 'npm did not report a global installation directory.'
+            }
+        } catch [OperationCanceledException] { throw }
+        catch {
+            $npmError = $_.Exception.Message
+            $npm = $null
+        }
+    }
+    if ($npm) {
         $opencode = Join-Path $prefix 'opencode.cmd'
         $package = Join-Path $prefix 'node_modules\@opencode\cli\package.json'
-        if ((Test-Path -LiteralPath $package -PathType Leaf) -and (Test-Path -LiteralPath $opencode -PathType Leaf)) {
-            $version = & $opencode --version
-            if ($LASTEXITCODE -eq 0) {
+        $packagePresent = Test-Path -LiteralPath $package -PathType Leaf
+        if ($packagePresent -and (Test-Path -LiteralPath $opencode -PathType Leaf)) {
+            Write-StepDetail "Detected OpenCode at $opencode."
+            if (!$Apply) { return Add-RecipeUserPath $prefix }
+            try {
+                $version = Invoke-InstallCommand $opencode @('--version') 15
                 $version | Write-StepOutput
                 return Add-RecipeUserPath $prefix
-            }
+            } catch [OperationCanceledException] { throw }
+            catch { Write-StepDetail "OpenCode could not start. $($_.Exception.Message)" }
         }
     }
     $existing = Find-ExistingCli @('opencode.exe', 'opencode.cmd')
@@ -518,33 +590,45 @@ function Invoke-OpenCodeStep {
         Write-StepDetail "Detected OpenCode on PATH at $existing."
         if (!$Apply) { return 'Ready' }
         try {
-            Invoke-RecipeCommand $existing @('--version') | Write-StepOutput
+            Invoke-InstallCommand $existing @('--version') 15 | Write-StepOutput
             return 'Ready'
-        } catch { Write-StepDetail "Could not reuse OpenCode at $existing. Setup will use npm." }
+        } catch [OperationCanceledException] { throw }
+        catch { Write-StepDetail "Could not reuse OpenCode at $existing. Setup will use npm." }
     }
     if (!$npm) {
+        if ($npmError) {
+            Write-StepDetail "Could not use npm. $npmError Check the npm configuration and retry."
+            return 'Action'
+        }
         $nodeStatus = $result[$packages.nodejs.name]
         if ($nodeStatus -eq 'Planned') {
             Write-StepDetail 'OpenCode installs after Node.js provides npm.'
             return 'Planned'
         }
         Write-StepDetail 'OpenCode requires npm. Select Node.js or make an existing npm installation available.'
-        if ($nodeStatus -in 'Restart', 'Failed', 'Action', 'Blocked') { return 'Blocked' }
+        if ($nodeStatus -in 'Restart', 'Failed', 'Action', 'Blocked', 'Skipped') { return 'Blocked' }
         return 'Action'
     }
     Write-StepDetail 'OpenCode CLI requires internet access to install @opencode/cli from npm.'
     if (!$Apply) { return 'Planned' }
 
     Write-StepProgress 'Installing'
+    $arguments = if ($packagePresent) {
+        Write-StepDetail 'Repairing the existing npm installation of OpenCode.'
+        @('rebuild', '--global', '@opencode/cli')
+    } else {
+        @('install', '--global', '@opencode/cli@latest')
+    }
+    $arguments += @('--ignore-scripts=false', '--allow-scripts=@opencode/cli', '--foreground-scripts',
+        '--fetch-retries=0', '--fetch-timeout=60000')
     try {
-        Invoke-RecipeCommand $npm @('install', '--global', '@opencode/cli@latest',
-            '--ignore-scripts=false', '--allow-scripts=@opencode/cli', '--fetch-retries=0', '--fetch-timeout=60000') |
-            Write-StepOutput
-    } catch {
-        Write-StepDetail 'OpenCode setup failed. Confirm internet access to the npm registry and retry.'
+        Invoke-InstallCommand $npm $arguments 120 -LiveOutput
+    } catch [OperationCanceledException] { throw }
+    catch {
+        Write-StepDetail "OpenCode setup could not finish. $($_.Exception.Message) Confirm internet access to the npm registry and retry."
         return 'Action'
     }
-    Invoke-RecipeCommand $opencode @('--version') | Write-StepOutput
+    Invoke-InstallCommand $opencode @('--version') 15 | Write-StepOutput
     Save-AppInstallReceipt 'opencode' (Get-InstalledFileIdentity $opencode)
     return Add-RecipeUserPath $prefix
 }
@@ -581,6 +665,7 @@ function Invoke-DockerStep {
 }
 
 function Get-RegisteredPackage($package) {
+    if (!$package.detect) { return }
     $uninstallKeys = @(
         'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
@@ -591,7 +676,157 @@ function Get-RegisteredPackage($package) {
         Select-Object -First 1
 }
 
+function Find-PythonRuntime {
+    foreach ($tag in '3.15', '3.15-64') {
+        $key = Get-Item -LiteralPath "HKCU:\Software\Python\PythonCore\$tag\InstallPath" -ErrorAction SilentlyContinue
+        $file = if ($key) { $key.GetValue('ExecutablePath') }
+        if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) { return $file }
+    }
+    $folder = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.15-64'
+    $file = Join-Path $folder 'python.exe'
+    if ((Test-Path -LiteralPath (Join-Path $folder '__install__.json') -PathType Leaf) -and
+        (Test-Path -LiteralPath $file -PathType Leaf)) { return $file }
+}
+
+function Invoke-PythonStep {
+    $package = $packages.python
+    $legacy = Get-RegisteredPackage $package
+    if ($legacy) {
+        Write-StepDetail "Reusing $($legacy.DisplayName) $($legacy.DisplayVersion)."
+        return 'Ready'
+    }
+    $pending = (Get-ItemProperty -LiteralPath $stateKey -ErrorAction SilentlyContinue).PythonSetupPending
+    $python = Find-PythonRuntime
+    if ($python -and !$pending) {
+        Write-StepDetail "Reusing Python at $python."
+        return 'Ready'
+    }
+    if ($python) {
+        Write-StepDetail "Finish configuring the installed Python runtime at $python."
+    } else {
+        $payload = Get-VerifiedPayload $package
+        $runtimeZip = Get-VerifiedPayload $packages.pythonruntime
+        $releaseManifest = Get-VerifiedPayload $packages.pythonindex
+        Write-StepDetail "Install Python $($package.version) with the Python Install Manager and the local x64 runtime archive."
+    }
+    if (!$Apply) { return 'Planned' }
+
+    $manager = Get-AppxPackage -Name PythonSoftwareFoundation.PythonManager
+    if (!$manager) {
+        $managerCommand = (Get-Command pymanager.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+        if (!$managerCommand -and !$python) {
+            Assert-StepContinues
+            Write-StepProgress 'Installing'
+            Write-StepDetail "PowerShell: Add-AppxPackage -Path '$($payload.Replace("'", "''"))'"
+            Add-AppxPackage -Path $payload
+            $manager = Get-AppxPackage -Name PythonSoftwareFoundation.PythonManager
+        }
+    }
+    if ($manager) {
+        $managerCommand = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\$($manager.PackageFamilyName)\pymanager.exe"
+    }
+    if (!$managerCommand) { throw 'Windows did not register the Python Install Manager.' }
+
+    if (!$python) {
+        $release = Get-Content -LiteralPath $releaseManifest -Raw | ConvertFrom-Json
+        $runtime = $release.versions | Where-Object id -eq 'pythoncore-3.15-64' | Select-Object -First 1
+        if (!$runtime -or $runtime.'sort-version' -ne $package.version -or $runtime.hash.sha256 -ne $packages.pythonruntime.sha256) {
+            throw 'The Python release manifest does not describe the bundled x64 runtime.'
+        }
+        $runtime.url = ([Uri]$runtimeZip).AbsoluteUri
+        $index = Join-Path ([IO.Path]::GetTempPath()) ('nav-win-python-' + [guid]::NewGuid().ToString('N') + '.json')
+        try {
+            [IO.File]::WriteAllText($index, (@{ versions = @($runtime) } | ConvertTo-Json -Depth 10))
+            if (!(Test-Path -LiteralPath $stateKey)) { New-Item -Path $stateKey -Force | Out-Null }
+            New-ItemProperty -LiteralPath $stateKey -Name PythonSetupPending -Value 1 -PropertyType DWord -Force | Out-Null
+            Write-StepProgress 'Installing'
+            Invoke-InstallCommand $managerCommand @('install', '--yes', "--source=$index", "$($package.version)-64") -LiveOutput
+        } finally { [IO.File]::Delete($index) }
+        $python = Find-PythonRuntime
+        if (!$python) { throw 'Python setup finished without a registered Python 3.15 runtime.' }
+    }
+    Write-StepProgress 'Verifying'
+    Invoke-InstallCommand $python @('--version') 15 | Write-StepOutput
+    Invoke-InstallCommand $python @('-m', 'pip', '--version') 15 | Write-StepOutput
+    Write-StepProgress 'Configuring'
+    Invoke-InstallCommand $managerCommand @('install', '--refresh') 15 -LiveOutput
+    $aliases = Join-Path $env:LOCALAPPDATA 'Python\bin'
+    if (Test-Path -LiteralPath $aliases -PathType Container) {
+        Add-RecipeUserPath $aliases | Out-Null
+    } else {
+        Add-RecipeUserPath (Split-Path -Parent $python) | Out-Null
+    }
+    Save-AppInstallReceipt 'python' (Get-InstalledFileIdentity $python)
+    Remove-ItemProperty -LiteralPath $stateKey -Name PythonSetupPending
+    return 'Ready'
+}
+
+function Merge-DotNetSdkFiles([string]$source, [string]$destination) {
+    Assert-StepContinues
+    foreach ($entry in Get-ChildItem -LiteralPath $source -Force) {
+        $target = Join-Path $destination $entry.Name
+        if ($entry.PSIsContainer) {
+            if ([IO.Directory]::Exists($target)) { Merge-DotNetSdkFiles $entry.FullName $target }
+            else { [IO.Directory]::Move($entry.FullName, $target) }
+        } elseif (![IO.File]::Exists($target)) {
+            [IO.File]::Move($entry.FullName, $target)
+        }
+    }
+}
+
+function Invoke-DotNetSdkStep($package) {
+    $root = Join-Path $env:ProgramFiles 'dotnet'
+    $registered = (Get-ItemProperty 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64' -ErrorAction SilentlyContinue).InstallLocation
+    if ($registered -and (Test-Path -LiteralPath (Join-Path $registered 'dotnet.exe') -PathType Leaf)) {
+        $root = (Get-Item -LiteralPath $registered).FullName
+    }
+    $pending = Join-Path $root '.nav-win-sdk-pending'
+    if ((Test-Path -LiteralPath (Join-Path $root 'dotnet.exe') -PathType Leaf) -and !(Test-Path -LiteralPath $pending)) {
+        $sdk = Get-ChildItem -LiteralPath (Join-Path $root 'sdk') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^10\.0\.\d+$' -and [IO.File]::Exists((Join-Path $_.FullName 'dotnet.dll')) } |
+            Select-Object -First 1
+        $desktop = Get-ChildItem -LiteralPath (Join-Path $root 'shared\Microsoft.WindowsDesktop.App') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^10\.0\.\d+$' -and [IO.File]::Exists((Join-Path $_.FullName 'PresentationFramework.dll')) } |
+            Select-Object -First 1
+        if ($sdk -and $desktop) {
+            Write-StepDetail "Reusing .NET SDK $($sdk.Name) and Desktop Runtime $($desktop.Name) at $root."
+            return Add-RecipeUserPath $root
+        }
+    }
+
+    $archive = Get-VerifiedPayload $package
+    Write-StepDetail "Install .NET SDK $($package.version) and its Desktop Runtime from the offline ZIP."
+    if (!$Apply) { return 'Planned' }
+
+    Write-StepProgress 'Installing'
+    $parent = Split-Path -Parent $root
+    $staging = Join-Path $parent ('.nav-win-dotnet-' + [guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($staging) | Out-Null
+    try {
+        $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        Invoke-InstallCommand $tar @('-xf', $archive, '-C', $staging) | Write-StepOutput
+        Assert-StepContinues
+        if ([IO.Directory]::Exists($root)) {
+            # Move only missing entries. A cancelled merge is retried on the next apply.
+            [IO.File]::WriteAllText($pending, $package.version)
+            Merge-DotNetSdkFiles $staging $root
+            [IO.File]::Delete($pending)
+        } else {
+            [IO.Directory]::Move($staging, $root)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $staging) {
+            $resolved = (Resolve-Path -LiteralPath $staging).ProviderPath
+            if ($resolved -eq $staging -and (Split-Path -Parent $resolved) -eq $parent) {
+                Remove-Item -LiteralPath $resolved -Recurse -Force
+            }
+        }
+    }
+    return Add-RecipeUserPath $root
+}
+
 function Invoke-BundledPackage([string]$id, $package) {
+    if ($id -eq 'dotnetsdk') { return Invoke-DotNetSdkStep $package }
     $markerName = "${id}RebootBoot"
     $marker = if (Test-Path -LiteralPath $stateKey) { (Get-ItemProperty -LiteralPath $stateKey).$markerName }
     if ($marker -eq $boot) {
@@ -655,7 +890,8 @@ function Invoke-T3CodeStep([switch]$InstallDesktop) {
         if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
         try {
             $version = Invoke-RecipeCommand $candidate @('--version') | Select-Object -First 1
-        } catch {
+        } catch [OperationCanceledException] { throw }
+        catch {
             Write-StepDetail "Could not reuse the T3 command at $candidate."
             continue
         }
@@ -784,16 +1020,24 @@ function Invoke-UbuntuVerification {
 }
 
 function Invoke-Step([string]$stepName, [scriptblock]$action) {
+    if (!(Wait-InstallBoundary)) { return 'Queued' }
     $stepDetails = [System.Collections.Generic.List[string]]::new()
-    $status = if ($stepName.EndsWith(' verification') -or $stepName -eq 'Docker smoke test') { 'Verifying' }
+    $verification = $stepName.EndsWith(' verification') -or $stepName -eq 'Docker smoke test'
+    $stepCanSkip = $InteractiveControl -and !$verification -and
+        (!$configuration.Contains($stepName) -or $stepName -eq 'Windows Sandbox')
+    $stepClock = [Diagnostics.Stopwatch]::StartNew()
+    $status = if ($verification) { 'Verifying' }
         elseif ($Apply -and $configuration.Contains($stepName)) { 'Configuring' }
         else { 'Checking' }
-    Write-StepProgress $status
-    try { $status = & $action } catch [System.IO.FileNotFoundException] {
+    Write-StepProgress $status $stepName $(if ($stepCanSkip) { 'App' })
+    try { $status = & $action } catch [OperationCanceledException] {
+        Write-StepDetail $_.Exception.Message
+        $status = 'Skipped'
+    } catch [System.IO.FileNotFoundException] {
         Write-StepDetail $_.Exception.Message
         $status = if ($ResultJson) { 'Action' } else { 'Failed' }
     } catch {
-        if ($structured) { $stepDetails.Add($_.Exception.Message) }
+        if ($structured) { Write-StepDetail $_.Exception.Message }
         else { Write-Warning "${stepName}: $($_.Exception.Message)" }
         $status = 'Failed'
     } finally {
@@ -843,7 +1087,7 @@ try {
     if ('Sandbox' -in $selection) {
         $result['Windows Sandbox'] = Invoke-Step 'Windows Sandbox' ${function:Enable-RecipeSandbox}
     }
-    $dependencyNames = @{ desktopruntime = '.NET Desktop Runtime 10'; vcredist = 'Visual C++ Redistributable (x64)' }
+    $dependencyNames = @{ dotnetsdk = '.NET SDK 10 (x64)'; vcredist = 'Visual C++ Redistributable (x64)' }
     foreach ($id in $selection | Select-Object -Unique) {
         $package = $packages.PSObject.Properties[$id].Value
         if (!$package.type -or $id -eq 'T3Code') { continue }
@@ -859,6 +1103,7 @@ try {
                 Write-StepDetail "Waiting for $($waiting -join ', ')."
                 if ($Apply -or ($waiting | Where-Object { $result[$_] -ne 'Planned' })) { return 'Blocked' }
             }
+            if ($package.type -eq 'python-manager') { return Invoke-PythonStep }
             Invoke-BundledPackage $id $package
         }
     }
@@ -897,6 +1142,7 @@ try {
                     'Setup needs WSL after this restart. If its installer requests another restart, nav-win will show it after setup.'
                 }
                 elseif ($result[$name] -eq 'Blocked') { 'Resolve the WSL setup issue, then retry.' }
+                elseif ($result[$name] -eq 'Queued') { 'Waiting for an updated plan.' }
             [pscustomobject]@{
                 Name = $name
                 Status = $result[$name]
@@ -904,7 +1150,11 @@ try {
                 IsConfiguration = $configuration.Contains($name)
             }
         }
-        [pscustomobject]@{ Steps = @($steps); RestartRequired = ($result.Values -contains 'Restart') } |
+        [pscustomobject]@{
+            Steps = @($steps)
+            RestartRequired = ($result.Values -contains 'Restart')
+            Paused = $script:editRequested
+        } |
             ConvertTo-Json -Compress -Depth 4
     } else {
         [pscustomobject]$result | Format-List | Out-Host

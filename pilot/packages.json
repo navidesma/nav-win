@@ -11,10 +11,10 @@
   },
   "vscode": {
     "name": "Visual Studio Code",
-    "version": "1.149.0",
-    "file": "Microsoft Visual Studio Code_1.149.0_User_X64_inno_en-US.exe",
-    "source": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/VSCodeUserSetup-x64-1.149.0.exe",
-    "sha256": "1fcc038f6d6828ff944fa41d81b16e576a13515a2bbda865fc36fcb1cce22bca",
+    "version": "1.151.1",
+    "file": "Microsoft Visual Studio Code_1.151.1_User_X64_inno_en-US.exe",
+    "source": "https://vscode.download.prss.microsoft.com/dbazure/download/stable/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/VSCodeUserSetup-x64-1.151.1.exe",
+    "sha256": "d83d74ea0a886445c3860b73c7d4ca2ee8c346e89540f0419b4e122f9bb8f4da",
     "type": "inno",
     "detect": "^Microsoft Visual Studio Code(?: \\(User\\))?$",
     "arguments": ["/MERGETASKS=!runcode"]
@@ -94,10 +94,10 @@
   },
   "t3code": {
     "name": "T3 Code",
-    "version": "0.1.13",
-    "file": "T3 Code_0.1.13_User_X64_nullsoft_en-US.exe",
-    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.13/T3-Code-0.1.13-x64.exe",
-    "sha256": "244f6992aade889b9fae763d8bc41d194992d8f89f70d9a3fdbbfab15ba68594",
+    "version": "0.1.17",
+    "file": "T3 Code_0.1.17_User_X64_nullsoft_en-US.exe",
+    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.17/T3-Code-0.1.17-x64.exe",
+    "sha256": "f880fbfe8fad8b880a751d4e658ba4e6ca5a4a3129a3f3b3748a1181790263e1",
     "type": "exe",
     "detect": "^T3 Code(?:\\s|$)",
     "arguments": ["/S"]
@@ -113,10 +113,10 @@
   },
   "firefox": {
     "name": "Mozilla Firefox",
-    "version": "160.0.1",
-    "file": "Mozilla Firefox (en-US)_160.0.1_Machine_X64_nullsoft_en-US.exe",
-    "source": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/160.0.1/win64/en-US/Firefox%20Setup%20160.0.1.exe",
-    "sha256": "768e29619f3463c157f20c5ab1e4d480acfb0d84f1a39ee60ef3151fed91ceb2",
+    "version": "162.0.2",
+    "file": "Mozilla Firefox (en-US)_162.0.2_Machine_X64_nullsoft_en-US.exe",
+    "source": "https://download-installer.cdn.mozilla.net/pub/firefox/releases/162.0.2/win64/en-US/Firefox%20Setup%20162.0.2.exe",
+    "sha256": "5c5920bc40f1bc130adfefa1a97ccf39153f9fac7ebcacbb40788f605a7d7b93",
     "type": "exe",
     "detect": "^Mozilla Firefox(?: \\(x64[^)]*\\))?$",
     "arguments": ["/S", "/PreventRebootRequired=true"]
@@ -162,10 +162,10 @@
   },
   "klite": {
     "name": "K-Lite Codec Pack Standard",
-    "version": "20.2.0",
-    "file": "K-Lite Codec Pack Standard_20.2.0_Machine_X64_inno_en-US.exe",
-    "source": "https://files2.codecguide.com/K-Lite_Codec_Pack_2020_Standard.exe",
-    "sha256": "3caf9d253f788937d1a1b665cf67ffc3b75dfb48a998ac09f3ac3f47f3252941",
+    "version": "20.3.0",
+    "file": "K-Lite Codec Pack Standard_20.3.0_Machine_X64_inno_en-US.exe",
+    "source": "https://files2.codecguide.com/K-Lite_Codec_Pack_2030_Standard.exe",
+    "sha256": "ef497f7cea14e1fe0e1133e3d23318c2d05fb2b53be45ac53a8bf5bdcbcf218c",
     "type": "inno",
     "detect": "^K-Lite Codec Pack .*\\bStandard\\b",
     "arguments": ["/NORESTART", "/SUPPRESSMSGBOXES"]
@@ -181,19 +181,19 @@
   },
   "wiztree": {
     "name": "WizTree",
-    "version": "4.34",
-    "file": "WizTree_4.34_Machine_X64_inno_en-US.exe",
-    "source": "https://diskanalyzer.com/files/wiztree_4_34_setup.exe",
-    "sha256": "77e75b83b59673a49dc88ba60471776df3646baee30a82453db01ff6ad83ef2c",
+    "version": "4.35",
+    "file": "WizTree_4.35_Machine_X64_inno_en-US.exe",
+    "source": "https://diskanalyzer.com/files/wiztree_4_35_setup.exe",
+    "sha256": "8c7a9432f2d92dc51c2aa2d46bdf96525cce88241e63964e1f7f23cba3ab4c22",
     "type": "inno",
     "detect": "^WizTree(?:\\s|$)"
   },
   "abdownload": {
     "name": "AB Download Manager",
-    "version": "1.11.4",
-    "file": "ABDownloadManager_1.11.4_User_X64_nullsoft_en-US.exe",
-    "source": "https://github.com/amir1376/ab-download-manager/releases/download/v1.11.4/ABDownloadManager_1.11.4_windows_x64.exe",
-    "sha256": "36869d49d8806fab9ec349fc6624df377bf5286f453585d1475d3167a9f7ce13",
+    "version": "1.12.0",
+    "file": "ABDownloadManager_1.12.0_User_X64_nullsoft_en-US.exe",
+    "source": "https://github.com/amir1376/ab-download-manager/releases/download/v1.12.0/ABDownloadManager_1.12.0_windows_x64.exe",
+    "sha256": "a687ef48e2903308279023b8b04adc71bfd3938e767a4dfd86c8bb69d0cfb1a9",
     "type": "exe",
     "detect": "^AB Download Manager(?:\\s|$)",
     "arguments": ["/S"]
@@ -252,10 +252,10 @@
     "arguments": ["/install", "/quiet", "/norestart"]
   },
   "t3cli": {
-    "version": "0.1.13",
-    "file": "t3-0.1.13-win32-x64.zip",
-    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.13/t3-0.1.13-win32-x64.zip",
-    "sha256": "691457b9fb0fec2de132a0da1e801997a79e9be9c148981d291c37bf6d312a3e"
+    "version": "0.1.17",
+    "file": "t3-0.1.17-win32-x64.zip",
+    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.17/t3-0.1.17-win32-x64.zip",
+    "sha256": "9ac0650518e96406ea44c5d81dc5ab4e6baf31637a054fdf0e7ddf00bb18295a"
   },
   "smokeImage": {
     "tag": "hello-world:latest",

@@ -31,17 +31,23 @@ On a Windows development machine with the .NET 10 SDK and the installers staged 
 .\Build-OfflineBundle.ps1
 ```
 
-The builder verifies the staged installers and puts the app and its verified payloads in `dist/nav-win`. Use `-Destination` to build into a different directory. Copy the complete folder to the target and open `nav-win.exe` from the account that will use the installed apps.
+The builder verifies the staged installers and puts the app and its verified payloads in `dist/nav-win`. By default, the bundle hard-links each payload to the staged file in `pilot-x64` so builds on the same NTFS volume share one copy on disk. Keep staged payloads read-only in your workflow. To update a payload, stage a new file or replace the old file with a separate download so existing bundles keep their original bytes.
 
-1. On **Apps**, select what to include. Each app shows whether it is missing, was installed by nav-win, or is an existing installation without a matching nav-win record. Existing installations from older nav-win releases can appear as untracked.
+Use `-Destination` to build into a different directory and `-CopyPayloads` to build on another drive or create independent installer and font copies. Use copy mode if any staged file is a symbolic link. Copying a completed bundle to another PC or a USB drive copies the payloads along with the app. Open `nav-win.exe` from the account that will use the installed apps.
+
+1. On **Apps**, select what to include. The **Already installed** badge identifies apps without a matching nav-win installation record. This can include apps installed by older nav-win releases.
 2. On **Configuration**, review the selected settings, enter your Git identity if desired, and import or export profiles.
 3. On **Installation and verification**, review the preview and click **Apply and verify**. If Windows needs a restart, choose **Restart now** or **Later**. Keep the bundle at the same path and sign back in to the same account so nav-win can resume. If Docker Desktop needs first-run setup, open it, complete its setup, and wait for the engine to start before retrying.
 
 All apps are optional. Selecting Ubuntu or Docker Desktop also selects WSL 2. **Codex CLI (online)** and **OpenCode CLI (online)** require internet access when installing. Each online installer has a two-minute limit. If an online install fails, nav-win reports it and continues with independent steps. Click **Apply and verify** to retry. If npm is missing, select **Node.js 26.15.1** alongside OpenCode.
 
+nav-win reuses an existing Ubuntu WSL distribution regardless of release. When several are installed, it prefers the WSL default if it can identify it as Ubuntu. Preview leaves stopped distributions alone. Apply checks unidentified distributions before installing the bundled image and reports any it cannot identify.
+
 The bundle includes the Visual C++ Redistributable for OBS Studio and the .NET 10 SDK ZIP, which includes the Desktop Runtime for HandBrake. nav-win reuses an existing .NET 10 SDK and Desktop Runtime when both are available in the x64 .NET installation. Python 3.15.3 uses the Python Install Manager, x64 runtime archive, and release manifest listed in [the pilot manifest](pilot/packages.json).
 
 Select **T3 Code** to install its desktop client. Whenever the desktop client is installed, nav-win automatically configures the `t3` command, runs `t3 up --lan --yes`, and allows inbound TCP from the local subnet. If provisioning adds `t3` to your user `PATH`, sign out and back in to refresh it. The desktop client uses the background service, and remote clients pair with a code.
+
+Bundles include the [Vazirmatn v33.003 variable font](https://github.com/rastikerdar/vazirmatn/tree/v33.003) and its [SIL Open Font License](fonts/OFL.txt). The builder hard-links files from the repository's `fonts` folder by default. To add fonts to a bundle, put your `.ttf` and `.otf` files directly in the `fonts` folder next to `nav-win.exe`. **Apply and verify** installs those fonts and Vazirmatn for all Windows users. Sign out and back in to use newly installed fonts. nav-win skips matching installed fonts and reports conflicts with existing fonts.
 
 ### Configuration and profiles
 

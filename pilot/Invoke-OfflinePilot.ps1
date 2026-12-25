@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 $packages = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'packages.json') -Raw | ConvertFrom-Json
 if (!$BundlePath) { $BundlePath = Join-Path $PSScriptRoot '..\pilot-x64' }
 $bundle = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BundlePath)
+$wslRegistrationKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
 $stateKey = 'HKCU:\Software\nav-win\OfflinePilot'
 $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -87,7 +88,7 @@ function Get-InstalledAppIdentity([string]$id) {
             if ($file) { return $file }
             return (Get-AppxPackage -Name MicrosoftCorporationII.WindowsSubsystemForLinux).PackageFullName
         }
-        'ubuntu' { return ((Get-UbuntuRegistration).PSChildName -join '|') }
+        'ubuntu' { return (Find-UbuntuRegistration).Distro.PSChildName }
         'docker' { return ((Get-DockerDesktop | ForEach-Object { Get-InstalledFileIdentity $_ }) -join ';') }
         'greenshot' { return Get-InstalledFileIdentity (Find-GreenshotExecutable) }
         'sandbox' {
@@ -146,16 +147,24 @@ function Get-AppInventory {
     $receipts = Get-ItemProperty -LiteralPath $receiptKey -ErrorAction SilentlyContinue
     foreach ($entry in $packages.PSObject.Properties | Where-Object { $_.Value.name }) {
         $id = $entry.Name
+        $osVersion = $null
         try {
-            $identity = Get-InstalledAppIdentity $id
+            $unverified = $false
+            $identity = if ($id -eq 'ubuntu') {
+                $ubuntu = Find-UbuntuRegistration
+                $osVersion = $ubuntu.Distro.OsVersion
+                $unverified = $ubuntu.Unverified.Count -gt 0
+                $ubuntu.Distro.PSChildName
+            } else { Get-InstalledAppIdentity $id }
             $receipt = $receipts.$id
             $status = if ($receipt -eq "PendingRestart|$boot") { 'PendingRestart' }
+                elseif (!$identity -and $unverified) { 'Unknown' }
                 elseif (!$identity) { 'Absent' }
                 elseif ($receipt -like 'PendingRestart|*') { 'PendingVerification' }
                 elseif ($identity -eq $receipt) { 'NavWin' }
                 else { 'Existing' }
         } catch { $status = 'Unknown' }
-        [pscustomobject]@{ Id = $id; Status = $status }
+        [pscustomobject]@{ Id = $id; Status = $status; Version = $osVersion }
     }
 }
 
@@ -300,28 +309,101 @@ function Invoke-WslStep {
     return 'Restart'
 }
 
-function Get-UbuntuRegistration {
-    Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue |
-        Get-ItemProperty | Where-Object DistributionName -EQ $packages.ubuntu.distribution
+function Invoke-WslDetectionCommand([string[]]$arguments) {
+    $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    $command = Format-InstallCommand $wsl $arguments
+    try {
+        $probe = Invoke-InstallShell ('$env:WSL_UTF8 = "1"; ' + $command + '; exit $LASTEXITCODE') 6 -QuietErrors
+        if ($probe.ExitCode -eq 0) {
+            return @($probe.Output | ForEach-Object { $_.Replace([string][char]0, '').Trim() } | Where-Object { $_ })
+        }
+    } catch [OperationCanceledException] { throw }
+    catch { }
+}
+
+function Get-WslRegistrations {
+    if (Test-Path -LiteralPath $wslRegistrationKey) {
+        Get-ChildItem -LiteralPath $wslRegistrationKey | Get-ItemProperty | Where-Object DistributionName
+    }
+}
+
+function Find-UbuntuRegistration([switch]$ProbeStopped) {
+    $ubuntuDistros = [Collections.Generic.List[object]]::new()
+    $unknown = [Collections.Generic.List[object]]::new()
+    $result = [pscustomobject]@{ Distro = $null; Unverified = @() }
+    $registrations = @(Get-WslRegistrations)
+    if (!$registrations.Count) { return $result }
+
+    $default = (Get-ItemProperty -LiteralPath $wslRegistrationKey).DefaultDistribution
+    foreach ($distro in $registrations) {
+        if ($distro.Flavor -eq 'ubuntu' -or (!$distro.Flavor -and (
+            $distro.PackageFamilyName -match '^CanonicalGroupLimited\.Ubuntu(?:[0-9][0-9.]*)?(?:onWindows|LTS)?_79rhkp1fndgsc$' -or
+            $distro.DistributionName -match '^Ubuntu(?:-\d{2}\.\d{2}(?:\.\d+)?|-Preview)?$'))) {
+            $ubuntuDistros.Add($distro)
+        } elseif (!$distro.Flavor -and $distro.DistributionName -notin 'docker-desktop', 'docker-desktop-data') {
+            $unknown.Add($distro)
+        }
+    }
+
+    $candidates = @($unknown | Sort-Object @{ Expression = { $_.PSChildName -ne $default } }, DistributionName)
+    if ($candidates.Count -and !($ubuntuDistros | Where-Object PSChildName -EQ $default)) {
+        $running = @(Invoke-WslDetectionCommand @('--list', '--running', '--quiet'))
+        foreach ($candidate in $candidates) {
+            if ($ubuntuDistros.Count -and $candidate.PSChildName -ne $default) { break }
+            if ($candidate.DistributionName -notin $running -and !$ProbeStopped) { continue }
+            $release = @(Invoke-WslDetectionCommand @('--distribution', $candidate.DistributionName,
+                '--user', 'root', '--exec', '/bin/cat', '/etc/os-release'))
+            $id = $release | Where-Object { $_ -match '^ID=' } | Select-Object -First 1
+            if (!$id) { continue }
+            $flavor = [regex]::Match([string]$id, '^ID=["'']?([a-zA-Z0-9._-]+)["'']?$')
+            if (!$flavor.Success) { continue }
+            $null = $unknown.Remove($candidate)
+            if ($flavor.Groups[1].Value -eq 'ubuntu') {
+                $version = $release | Where-Object { $_ -match '^VERSION_ID=' } | Select-Object -First 1
+                if ($version -match '^VERSION_ID=["'']?([0-9.]+)["'']?$') {
+                    Add-Member -InputObject $candidate -NotePropertyName OsVersion -NotePropertyValue $Matches[1] -Force
+                }
+                $ubuntuDistros.Add($candidate)
+            }
+        }
+    }
+    $result.Distro = $ubuntuDistros | Sort-Object @{ Expression = { $_.PSChildName -ne $default } },
+        @{ Expression = { $_.DistributionName -ne $packages.ubuntu.distribution } }, DistributionName |
+        Select-Object -First 1
+    $result.Unverified = @($unknown | ForEach-Object DistributionName)
+    return $result
 }
 
 function Invoke-UbuntuStep {
     $name = $packages.ubuntu.distribution
-    $distro = Get-UbuntuRegistration
+    $detected = Find-UbuntuRegistration -ProbeStopped:$Apply
+    $distro = $detected.Distro
     if (!$distro) {
+        if ($detected.Unverified.Count) {
+            Write-StepDetail "Could not identify these WSL distributions: $($detected.Unverified -join ', ')."
+            if (!$Apply) {
+                Write-StepDetail 'Apply will check them before installing Ubuntu.'
+                return 'Planned'
+            }
+            Write-StepDetail 'Ubuntu was not installed. Make those distributions available, then retry.'
+            return 'Failed'
+        }
         $path = Get-VerifiedPayload $packages.ubuntu
         if (!$Apply) { Write-StepDetail "Plan: install $name from the local image."; return 'Planned' }
         $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
         Write-StepProgress 'Installing'
         Invoke-InstallCommand $wsl @('--install', '--from-file', $path, '--no-launch') -LiveOutput
-        $distro = Get-UbuntuRegistration
-        Save-AppInstallReceipt 'ubuntu'
+        $installed = @(Get-WslRegistrations | Where-Object DistributionName -EQ $name)
+        if ($installed.Count -ne 1 -or $installed[0].Version -ne 2) {
+            throw "Expected $name to register using WSL 2."
+        }
+        $distro = $installed[0]
+        Save-AppInstallReceipt 'ubuntu' $distro.PSChildName
     } else {
-        Write-StepDetail "Reusing $name for the current Windows user."
+        $version = if ($distro.OsVersion) { " (Ubuntu $($distro.OsVersion))" }
+        Write-StepDetail "Reusing $($distro.DistributionName)$version for the current Windows user."
     }
-    if (@($distro).Count -ne 1 -or $distro.Version -ne 2) {
-        throw "Expected a single $name registration using WSL 2. Review the registered distributions."
-    }
+    $script:ubuntuRegistration = $distro
     return 'Ready'
 }
 
@@ -676,6 +758,95 @@ function Get-RegisteredPackage($package) {
         Select-Object -First 1
 }
 
+function Invoke-FontsStep([IO.FileInfo[]]$files) {
+    Add-Type -AssemblyName PresentationCore
+    $fontDirectory = Join-Path $env:SystemRoot 'Fonts'
+    $fontKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+    $registered = Get-Item -LiteralPath $fontKey
+    $language = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+    $failed = $false
+    $installed = $false
+    try {
+        foreach ($file in $files) {
+            Assert-StepContinues
+            try {
+                $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+                $font = [Windows.Media.GlyphTypeface]::new([uri]::new($file.FullName))
+                $family = if ($font.Win32FamilyNames.ContainsKey($language)) { $font.Win32FamilyNames[$language] }
+                    else { $font.Win32FamilyNames.Values | Select-Object -First 1 }
+                $face = if ($font.Win32FaceNames.ContainsKey($language)) { $font.Win32FaceNames[$language] }
+                    else { $font.Win32FaceNames.Values | Select-Object -First 1 }
+                if (!$family) { throw 'The font has no Windows family name.' }
+                $name = if ($face -and $face -ne 'Regular') { "$family $face" } else { $family }
+                $name += if ($file.Extension -eq '.otf') { ' (OpenType)' } else { ' (TrueType)' }
+                $destination = Join-Path $fontDirectory $file.Name
+                $registeredFile = $registered.GetValue($name)
+                if ($registeredFile) {
+                    if (![IO.Path]::IsPathRooted($registeredFile)) {
+                        $registeredFile = Join-Path $fontDirectory $registeredFile
+                    }
+                    if ((Test-Path -LiteralPath $registeredFile -PathType Leaf) -and
+                        (Get-FileHash -LiteralPath $registeredFile).Hash -eq $hash) {
+                        Write-StepDetail "Already installed for all users: $($file.Name)"
+                        continue
+                    }
+                    throw "A different registration already exists for $name."
+                }
+                $exists = Test-Path -LiteralPath $destination
+                if ($exists) {
+                    if (!(Test-Path -LiteralPath $destination -PathType Leaf) -or
+                        (Get-FileHash -LiteralPath $destination).Hash -ne $hash) {
+                        throw 'A different file with that name already exists in the Windows Fonts folder.'
+                    }
+                    # Windows or another installer can register the same font under a different display name.
+                    $alias = $registered.GetValueNames() | Where-Object {
+                        $registered.GetValue($_) -in $file.Name, $destination
+                    } | Select-Object -First 1
+                    if ($alias) {
+                        Write-StepDetail "Already installed for all users: $($file.Name)"
+                        continue
+                    }
+                }
+                if (!$Apply) {
+                    Write-StepDetail "Install for all users: $($file.Name)"
+                    $installed = $true
+                    continue
+                }
+                Write-StepProgress 'Installing'
+                if (!$exists) {
+                    $temporary = Join-Path $fontDirectory ('.nav-win-' + [guid]::NewGuid().ToString('N') + '.tmp')
+                    try {
+                        [IO.File]::Copy($file.FullName, $temporary)
+                        if ((Get-FileHash -LiteralPath $temporary).Hash -ne $hash) {
+                            throw 'The font changed while it was being copied. Retry with a stable file.'
+                        }
+                        [IO.File]::Move($temporary, $destination)
+                    } finally {
+                        if ([IO.File]::Exists($temporary)) { Remove-Item -LiteralPath $temporary -Force }
+                    }
+                }
+                try {
+                    $null = New-ItemProperty -LiteralPath $fontKey -Name $name -Value $file.Name -PropertyType String
+                } catch {
+                    if (!$exists) { Remove-Item -LiteralPath $destination -Force }
+                    throw
+                }
+                $installed = $true
+                Write-StepDetail "Installed for all users: $($file.Name)"
+            } catch {
+                Write-StepDetail "$($file.Name): $($_.Exception.Message)"
+                $failed = $true
+            }
+        }
+    } finally {
+        $registered.Dispose()
+    }
+    if ($Apply -and $installed) { Write-StepDetail 'Sign out and back in to use newly installed fonts.' }
+    if ($failed) { return 'Failed' }
+    if (!$Apply -and $installed) { return 'Planned' }
+    return 'Ready'
+}
+
 function Find-PythonRuntime {
     foreach ($tag in '3.15', '3.15-64') {
         $key = Get-Item -LiteralPath "HKCU:\Software\Python\PythonCore\$tag\InstallPath" -ErrorAction SilentlyContinue
@@ -1013,9 +1184,9 @@ function Invoke-WslVerification {
 
 function Invoke-UbuntuVerification {
     $wsl = Join-Path $env:SystemRoot 'System32\wsl.exe'
-    & $wsl --distribution $packages.ubuntu.distribution --user root --exec /usr/bin/true | Write-StepOutput
-    if ($LASTEXITCODE -ne 0) { throw "Ubuntu failed to boot with exit code $LASTEXITCODE." }
-    Write-StepDetail 'Ubuntu booted under WSL 2. Open Ubuntu to set up your Linux user if needed.'
+    $name = $script:ubuntuRegistration.DistributionName
+    Invoke-InstallCommand $wsl @('--distribution', $name, '--user', 'root', '--exec', '/usr/bin/true') 30 | Write-StepOutput
+    Write-StepDetail "$name booted under WSL $($script:ubuntuRegistration.Version). Open it to set up your Linux user if needed."
     return 'Ready'
 }
 
@@ -1062,6 +1233,14 @@ try {
         Complete-AppInstallReceipts
     }
     $result = [ordered]@{}
+    $fontsFolder = Join-Path $PSScriptRoot '..\fonts'
+    if (Test-Path -LiteralPath $fontsFolder -PathType Container) {
+        $fontFiles = @(Get-ChildItem -LiteralPath $fontsFolder -File |
+            Where-Object Extension -in '.ttf', '.otf')
+        if ($fontFiles.Count) {
+            $result.Fonts = Invoke-Step 'Fonts' { Invoke-FontsStep $fontFiles }
+        }
+    }
     if ($selection | Where-Object { $_ -in 'WSL', 'Ubuntu', 'Docker' }) {
         $result.WSL = Invoke-Step 'WSL' ${function:Invoke-WslStep}
     }

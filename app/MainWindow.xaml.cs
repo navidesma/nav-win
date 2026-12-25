@@ -39,8 +39,8 @@ namespace NavWin
         private WizardPage page;
         private readonly Dictionary<string, CheckBox> componentChoices =
             new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, TextBlock> appStatusLabels =
-            new Dictionary<string, TextBlock>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ContentControl> appStatusLabels =
+            new Dictionary<string, ContentControl>(StringComparer.OrdinalIgnoreCase);
         private static string AppDirectory => AppDomain.CurrentDomain.BaseDirectory;
 
         private string ComponentSelection => string.Join(",", componentChoices
@@ -74,10 +74,12 @@ namespace NavWin
                         Width = 32, Height = 32, Margin = new Thickness(0, 0, 11, 0)
                     };
                     DockPanel.SetDock(icon, Dock.Left);
-                    var status = new TextBlock
+                    var status = new ContentControl
                     {
-                        Text = "Checking installation", FontSize = 12,
-                        Foreground = Brushes.DimGray, TextWrapping = TextWrapping.Wrap
+                        Content = "Checking installation",
+                        ContentTemplate = (DataTemplate)FindResource("AppStatusText"),
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                        Focusable = false
                     };
                     var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                     labels.Children.Add(new TextBlock
@@ -262,34 +264,45 @@ namespace NavWin
 
         private async Task RefreshInventoryAsync()
         {
-            var appStatuses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var installedApps = new Dictionary<string, InstalledApp>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var inventory = await PilotPreview.ReadInventoryAsync(AppDirectory);
-                foreach (var app in inventory) appStatuses[app.Id] = app.Status;
+                foreach (var app in inventory) installedApps[app.Id] = app;
                 AppsPage.ToolTip = null;
             }
             catch (Exception error) when (IsRunError(error))
             {
                 AppsPage.ToolTip = error.Message;
             }
+            var statusText = (DataTemplate)FindResource("AppStatusText");
+            var existingStatus = (DataTemplate)FindResource("ExistingAppStatus");
             foreach (var app in appStatusLabels)
             {
-                appStatuses.TryGetValue(app.Key, out var status);
+                installedApps.TryGetValue(app.Key, out var installed);
+                string status = installed?.Status;
                 string text;
                 switch (status)
                 {
                     case "NavWin": text = "Installed by nav-win"; break;
-                    case "Existing": text = "Installed · external or untracked"; break;
+                    case "Existing": text = "Already installed"; break;
                     case "PendingRestart": text = "Setup awaiting restart"; break;
                     case "PendingVerification": text = "Installed · restart verification pending"; break;
                     case "Absent": text = "Not installed"; break;
                     default: text = "Installation status unavailable"; break;
                 }
-                app.Value.Text = text;
-                System.Windows.Automation.AutomationProperties.SetHelpText(componentChoices[app.Key], app.Value.Text);
+                if (!string.IsNullOrWhiteSpace(installed?.Version))
+                    text += " · " + installed.Version;
+                bool existing = status == "Existing";
+                app.Value.Content = text;
+                app.Value.ContentTemplate = existing ? existingStatus : statusText;
+                string existingHelp = text + ". No matching nav-win installation record.";
+                var choice = componentChoices[app.Key];
+                choice.ToolTip = existing ? existingHelp : null;
+                System.Windows.Automation.AutomationProperties.SetHelpText(choice, existing ? existingHelp : text);
             }
-            appStatuses.TryGetValue("sandbox", out var sandbox);
+            installedApps.TryGetValue("sandbox", out var sandboxApp);
+            string sandbox = sandboxApp?.Status;
             SandboxStatus.Text = sandbox == "NavWin" ? "Enabled by nav-win" :
                 sandbox == "Existing" ? "Enabled outside nav-win or untracked" :
                 sandbox == "PendingRestart" ? "Setup awaiting restart" :

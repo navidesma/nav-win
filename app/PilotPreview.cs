@@ -214,6 +214,7 @@ namespace NavWin
     {
         [DataMember] public string Id { get; set; }
         [DataMember] public string Status { get; set; }
+        [DataMember] public string Version { get; set; }
     }
 
     [DataContract]

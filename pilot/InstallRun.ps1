@@ -101,7 +101,7 @@ function New-InstallShell([string]$command) {
     return $start
 }
 
-function Invoke-InstallShell([string]$command, [int]$timeoutSeconds, [switch]$LiveOutput) {
+function Invoke-InstallShell([string]$command, [int]$timeoutSeconds, [switch]$LiveOutput, [switch]$QuietErrors) {
     $start = New-InstallShell ('[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = "SilentlyContinue"; ' + $command)
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
@@ -119,7 +119,8 @@ function Invoke-InstallShell([string]$command, [int]$timeoutSeconds, [switch]$Li
         $stderr = @{
             Reader = $process.StandardError
             Pending = $process.StandardError.ReadLineAsync()
-            Live = $true
+            Lines = [Collections.Generic.List[string]]::new()
+            Live = !$QuietErrors
         }
         $streams = @($stdout, $stderr)
         try {

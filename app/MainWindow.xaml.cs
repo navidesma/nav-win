@@ -265,10 +265,12 @@ namespace NavWin
         private async Task RefreshInventoryAsync()
         {
             var installedApps = new Dictionary<string, InstalledApp>(StringComparer.OrdinalIgnoreCase);
+            PilotPreview.SettingsInventory settings = null;
             try
             {
                 var inventory = await PilotPreview.ReadInventoryAsync(AppDirectory);
-                foreach (var app in inventory) installedApps[app.Id] = app;
+                foreach (var app in inventory.Apps) installedApps[app.Id] = app;
+                settings = inventory.Settings;
                 AppsPage.ToolTip = null;
             }
             catch (Exception error) when (IsRunError(error))
@@ -308,6 +310,12 @@ namespace NavWin
                 sandbox == "PendingRestart" ? "Setup awaiting restart" :
                 sandbox == "PendingVerification" ? "Enabled · restart verification pending" :
                 sandbox == "Absent" ? "Disabled" : "Feature status unavailable";
+            GitNameStatus.Text = settings?.Git == null ? "Current name unavailable" :
+                "Current: " + (string.IsNullOrEmpty(settings.Git.Name) ? "Not set" : settings.Git.Name);
+            GitEmailStatus.Text = settings?.Git == null ? "Current email unavailable" :
+                "Current: " + (string.IsNullOrEmpty(settings.Git.Email) ? "Not set" : settings.Git.Email);
+            UacStatus.Text = settings?.Uac == null ? "UAC status unavailable" : "Current: " + settings.Uac;
+            PowerShellStatus.Text = settings?.PowerShell ?? "Script policy status unavailable";
         }
 
         private void Back_Click(object sender, RoutedEventArgs e)
@@ -518,13 +526,15 @@ namespace NavWin
                     ShowProgress(progressRows);
                     UpdateInstallControls();
                 });
-                var result = await PilotPreview.RunAsync(AppDirectory, selection, true, progress, preferences, resuming, controls);
+                var appliedPreferences = preferences.Copy();
+                if (!resuming) appliedPreferences.MachinePowerShellPolicyApproved = appliedPreferences.PowerShell;
+                var result = await PilotPreview.RunAsync(AppDirectory, selection, true, progress, appliedPreferences, resuming, controls);
                 ClearInstallControls();
                 try
                 {
                     KeepPendingRestarts(result, boot);
                     ShowResult(result, true);
-                    SavedPlan.Save(selection, boot, result, preferences);
+                    SavedPlan.Save(selection, boot, result, appliedPreferences);
                     SavedPlan.UpdateLogonTask(result.RestartRequired && !result.Paused);
                     if (result.RestartRequired && !result.Paused)
                         Summary.Text = "Restart needed for " + result.RestartSteps +

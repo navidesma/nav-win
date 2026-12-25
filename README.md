@@ -45,15 +45,16 @@ nav-win reuses an existing Ubuntu WSL distribution regardless of release. When s
 
 The bundle includes the Visual C++ Redistributable for OBS Studio and the .NET 10 SDK ZIP, which includes the Desktop Runtime for HandBrake. nav-win reuses an existing .NET 10 SDK and Desktop Runtime when both are available in the x64 .NET installation. Python 3.15.3 uses the Python Install Manager, x64 runtime archive, and release manifest listed in [the pilot manifest](pilot/packages.json).
 
-Select **T3 Code** to install its desktop client. Whenever the desktop client is installed, nav-win automatically configures the `t3` command, runs `t3 up --lan --yes`, and allows inbound TCP from the local subnet. If provisioning adds `t3` to your user `PATH`, sign out and back in to refresh it. The desktop client uses the background service, and remote clients pair with a code.
+Select **T3 Code** to install or reuse its desktop client, shell command, and background service. nav-win checks `PATH`, the desktop launcher folder, and the standalone launcher folders. It uses the bundle for missing components and only changes service, desktop, or firewall settings that need setup. A disabled task, a service registered for another T3 home, or a custom `T3CODE_HOST` binding requires review before LAN setup. If provisioning adds `t3` to your user `PATH`, sign out and back in to refresh it.
 
 Bundles include the [Vazirmatn v33.003 variable font](https://github.com/rastikerdar/vazirmatn/tree/v33.003) and its [SIL Open Font License](fonts/OFL.txt). The builder hard-links files from the repository's `fonts` folder by default. To add fonts to a bundle, put your `.ttf` and `.otf` files directly in the `fonts` folder next to `nav-win.exe`. **Apply and verify** installs those fonts and Vazirmatn for all Windows users. Sign out and back in to use newly installed fonts. nav-win skips matching installed fonts and reports conflicts with existing fonts.
 
 ### Configuration and profiles
 
-Chrome as the default browser, Windows Sandbox, UAC Never notify, and unrestricted Windows PowerShell for the current user are selected by default. Device encryption review and BitLocker setup are available by choice.
+Chrome as the default browser, Windows Sandbox, UAC Never notify, and a machine-wide Windows PowerShell policy of Bypass are selected by default. Device encryption review and BitLocker setup are available by choice.
 
-- To install and configure Git in one run, select **Git** on **Apps** and enter a Git name and email on **Configuration**. A working Git installation is reused.
+- **Configuration** shows the current global Git name and email below the editable fields. Enter values to change them. To install and configure Git in one run, also select **Git** on **Apps**. A working Git installation is reused.
+- Windows settings show the detected Sandbox and UAC state, the machine-wide Windows PowerShell default, and the effective policy for the current user. A per-user or Group Policy override can take precedence over the machine default. If an older saved plan resumes and the machine default needs to change, review the setting and click **Apply and verify**.
 - **PostgreSQL** runs at the end of provisioning when selected. If an earlier step needs a restart, PostgreSQL waits until provisioning resumes. For a fresh install, set the database password in the PostgreSQL setup window and keep **Command Line Tools** selected. nav-win adds the detected `bin` directory to your user PATH if needed.
 - The default-browser option uses an existing or selected Chrome installation. Confirm the choice in Windows Settings.
 - Select **Greenshot** under Components. nav-win installs it silently, enables startup at Windows sign-in, and assigns **Print Screen** to region capture in place of Windows Snipping Tool. These settings take effect at the next sign-in.

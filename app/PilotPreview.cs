@@ -68,13 +68,13 @@ namespace NavWin
             return result;
         }
 
-        public static async Task<InstalledApp[]> ReadInventoryAsync(string appDirectory)
+        public static async Task<AppInventory> ReadInventoryAsync(string appDirectory)
         {
             var result = await ReadResultAsync<AppInventory>(appDirectory, "-InventoryJson", null, null).ConfigureAwait(false);
             if (result?.Apps == null || result.Apps.Length == 0 ||
                 result.Apps.Any(app => app == null || string.IsNullOrWhiteSpace(app.Id)))
                 throw new InvalidOperationException("The runner did not return an app inventory.");
-            return result.Apps;
+            return result;
         }
 
         private static async Task<T> ReadResultAsync<T>(string appDirectory, string arguments,
@@ -147,9 +147,25 @@ namespace NavWin
         }
 
         [DataContract]
-        private sealed class AppInventory
+        internal sealed class AppInventory
         {
             [DataMember] public InstalledApp[] Apps { get; set; }
+            [DataMember] public SettingsInventory Settings { get; set; }
+        }
+
+        [DataContract]
+        internal sealed class SettingsInventory
+        {
+            [DataMember] public GitIdentity Git { get; set; }
+            [DataMember] public string Uac { get; set; }
+            [DataMember] public string PowerShell { get; set; }
+        }
+
+        [DataContract]
+        internal sealed class GitIdentity
+        {
+            [DataMember] public string Name { get; set; }
+            [DataMember] public string Email { get; set; }
         }
     }
 

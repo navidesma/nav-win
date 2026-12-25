@@ -26,6 +26,12 @@
             <Setter Property="MinHeight" Value="34" />
             <Setter Property="Margin" Value="8,0,0,0" />
         </Style>
+        <Style x:Key="SettingStatus" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#465775" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Margin" Value="22,0,0,9" />
+        </Style>
         <DataTemplate x:Key="AppStatusText">
             <TextBlock Text="{Binding}" FontSize="12" Foreground="#595959" TextWrapping="Wrap" />
         </DataTemplate>
@@ -148,8 +154,10 @@
                                 <TextBlock Text="Git identity" FontSize="17" FontWeight="SemiBold" />
                                 <Label Content="_Name" Target="{Binding ElementName=GitName}" Margin="0,5,0,0" />
                                 <TextBox x:Name="GitName" Text="{Binding GitName, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                <TextBlock x:Name="GitNameStatus" Text="Checking current name" Style="{StaticResource SettingStatus}" Margin="0,4,0,0" />
                                 <Label Content="_Email" Target="{Binding ElementName=GitEmail}" Margin="0,5,0,0" />
                                 <TextBox x:Name="GitEmail" Text="{Binding GitEmail, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                                <TextBlock x:Name="GitEmailStatus" Text="Checking current email" Style="{StaticResource SettingStatus}" Margin="0,4,0,0" />
                             </StackPanel>
                         </Border>
                         <Border Grid.Column="2" Style="{StaticResource Card}">
@@ -167,13 +175,15 @@
                                     </StackPanel>
                                 </CheckBox>
                                 <TextBlock x:Name="SandboxStatus" Text="Checking feature status"
-                                           Foreground="#465775" FontSize="12" TextWrapping="Wrap" Margin="22,0,0,9" />
-                                <CheckBox IsChecked="{Binding Uac}" Margin="0,0,0,9">
+                                           Style="{StaticResource SettingStatus}" />
+                                <CheckBox IsChecked="{Binding Uac}" Margin="0,0,0,3">
                                     <TextBlock Text="Set UAC to Never notify" TextWrapping="Wrap" />
                                 </CheckBox>
-                                <CheckBox IsChecked="{Binding PowerShell}" Margin="0,0,0,12">
-                                    <TextBlock Text="Allow unrestricted Windows PowerShell scripts for this user" TextWrapping="Wrap" />
+                                <TextBlock x:Name="UacStatus" Text="Checking UAC status" Style="{StaticResource SettingStatus}" />
+                                <CheckBox IsChecked="{Binding PowerShell}" Margin="0,0,0,3">
+                                    <TextBlock Text="Set machine-wide Windows PowerShell policy to Bypass" TextWrapping="Wrap" />
                                 </CheckBox>
+                                <TextBlock x:Name="PowerShellStatus" Text="Checking script policy" Style="{StaticResource SettingStatus}" />
                                 <CheckBox IsChecked="{Binding DeviceEncryption}" Margin="0,0,0,9">
                                     <TextBlock Text="Review automatic device encryption" TextWrapping="Wrap" />
                                 </CheckBox>

@@ -39,6 +39,38 @@ function Find-GitExecutable {
     return (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 }
 
+function Get-RecipeInventory {
+    $inventory = [pscustomobject]@{ Git = $null; Uac = $null; PowerShell = $null }
+    try {
+        $git = Find-GitExecutable
+        if ($git) {
+            $identity = [ordered]@{}
+            foreach ($field in 'Name', 'Email') {
+                $key = 'user.' + $field.ToLowerInvariant()
+                $command = Format-InstallCommand $git @('config', '--global', '--get', $key)
+                $query = Invoke-InstallShell ($command + '; exit $LASTEXITCODE') 6 -QuietErrors
+                if ($query.ExitCode -notin 0,1) { throw 'Could not read the global Git identity.' }
+                $identity[$field] = if ($query.ExitCode -eq 0) { $query.Output -join ' ' }
+            }
+            $inventory.Git = [pscustomobject]$identity
+        }
+    } catch { }
+    try {
+        $uac = Get-UacSettings
+        $inventory.Uac = if ($uac.EnableLUA -eq 0) { 'Disabled' }
+            elseif (Test-UacNeverNotify $uac) { 'Never notify' }
+            elseif ($uac.ConsentPromptBehaviorAdmin -eq 0) { 'Administrator elevation without a prompt' }
+            elseif ($null -ne $uac.ConsentPromptBehaviorAdmin) {
+                if ($uac.PromptOnSecureDesktop -eq 1) { 'Notifications on the secure desktop' }
+                else { 'Notifications on' }
+            }
+    } catch { }
+    try {
+        $inventory.PowerShell = Format-ExecutionPolicyStatus (Get-ExecutionPolicy -List)
+    } catch { }
+    return $inventory
+}
+
 function Set-GitPreference([string]$key, [string]$value) {
     if ($value -match '["\r\n]') { throw 'Enter a single-line Git identity without double quotes.' }
     if ($result.Git -eq 'Planned') {
@@ -174,27 +206,74 @@ function Write-T3SettingsFile([string]$path, [string]$content) {
     }
 }
 
-function Set-T3ServiceTaskElevation([string]$taskName, [bool]$restart) {
-    $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
+function Get-T3ServiceTask {
+    Get-ScheduledTask -TaskPath '\' -TaskName "t3code-$env:USERDOMAIN-$env:USERNAME" -ErrorAction SilentlyContinue
+}
+
+function Get-T3TaskProgram($task) {
+    $action = $task.Actions | Select-Object -First 1
+    # T3 wraps the service executable in conhost.exe on Windows.
+    if ($action.Arguments -match '^--headless\s+(?:"([^"]+\.exe)"|([^\s"]+\.exe))\s+') {
+        $program = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        return [Environment]::ExpandEnvironmentVariables($program)
+    }
+    if ($action.Execute) { return [Environment]::ExpandEnvironmentVariables($action.Execute) }
+}
+
+function Test-T3TaskHome($task, [string]$homePath) {
+    $account = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($task.Principal.UserId -notin $account.Name, $account.User.Value, $env:USERNAME) { return $false }
+    if (@($task.Actions).Count -ne 1) { return $false }
+    $action = $task.Actions | Select-Object -First 1
+    if (!$action.Arguments -or
+        $action.Arguments -notmatch '(?:^|\s)"?--base-dir"?\s+(?:"([^"]+)"|([^\s"]+))(?=\s|$)') { return $false }
+    $taskHome = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+    return [IO.Path]::IsPathRooted($taskHome) -and
+        [IO.Path]::GetFullPath($taskHome).TrimEnd('\', '/') -eq $homePath.TrimEnd('\', '/')
+}
+
+function Initialize-T3ServiceTask($task) {
     $changed = $task.Principal.RunLevel -ne 'Highest'
     if ($changed) {
         $task.Principal.RunLevel = 'Highest'
         Set-ScheduledTask -InputObject $task -ErrorAction Stop | Out-Null
-        $task = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction Stop
+        $task = Get-ScheduledTask -TaskPath '\' -TaskName $task.TaskName -ErrorAction Stop
     }
     if ($task.Principal.RunLevel -ne 'Highest') { throw 'T3 Code service task elevation could not be verified.' }
-    if (($changed -or $restart) -and $task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task -ErrorAction Stop }
-    if ($changed -or $restart -or $task.State -ne 'Running') {
+    if ($changed -and $task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task -ErrorAction Stop }
+    if ($changed -or $task.State -ne 'Running') {
         Start-ScheduledTask -InputObject $task -ErrorAction Stop
     }
-    return $task
 }
 
-function Set-T3LanFirewallRule($task) {
-    $action = $task.Actions | Select-Object -First 1
-    $program = $action.Execute
-    # T3 wraps the service executable in conhost.exe on Windows.
-    if ($action.Arguments -match '^--headless\s+"([^"]+\.exe)"\s+') { $program = $Matches[1] }
+function Wait-T3ServiceRunning([string]$homePath) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-StepContinues
+        $task = Get-T3ServiceTask
+        if (!$task -or !(Test-T3TaskHome $task $homePath)) {
+            throw 'The T3 Code service registration changed while waiting for it to start.'
+        }
+        if ($task.State -eq 'Running') { return $task }
+        if ($task.State -eq 'Disabled') { break }
+        Start-Sleep -Milliseconds 250
+    } while ($clock.Elapsed.TotalSeconds -lt 6)
+    throw 'The T3 Code service did not reach Running. Check its status in T3 Code before retrying.'
+}
+
+function Test-T3LanFirewallRule($rule, [string]$program) {
+    if (!$rule -or $rule.Enabled -ne 'True' -or $rule.Direction -ne 'Inbound' -or
+        $rule.Action -ne 'Allow' -or $rule.Profile -ne 'Any') { return $false }
+    $application = $rule | Get-NetFirewallApplicationFilter
+    $port = $rule | Get-NetFirewallPortFilter
+    $address = $rule | Get-NetFirewallAddressFilter
+    return ($application.Program -eq $program -and $port.Protocol -eq 'TCP' -and
+        $port.LocalPort -eq 'Any' -and $port.RemotePort -eq 'Any' -and
+        @($address.RemoteAddress).Count -eq 1 -and $address.RemoteAddress -eq 'LocalSubnet')
+}
+
+function Sync-T3LanFirewallRule($task, [switch]$WriteRule) {
+    $program = Get-T3TaskProgram $task
     if (!$program -or !(Test-Path -LiteralPath $program -PathType Leaf)) {
         throw 'Could not identify the T3 service executable for the Windows Firewall rule.'
     }
@@ -205,44 +284,117 @@ function Set-T3LanFirewallRule($task) {
         Enabled = 'True'
         Profile = 'Any'
         Protocol = 'TCP'
+        LocalPort = 'Any'
+        RemotePort = 'Any'
         Program = $program
         RemoteAddress = 'LocalSubnet'
     }
-    if (Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue) {
+    $current = Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
+    if (Test-T3LanFirewallRule $current $program) { return $true }
+    if (!$WriteRule) {
+        $filters = Get-NetFirewallApplicationFilter -Program $program -ErrorAction SilentlyContinue
+        foreach ($filter in $filters) {
+            $existing = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $filter
+            if (Test-T3LanFirewallRule $existing $program) { return $true }
+        }
+        return $false
+    }
+    if ($current) {
         Set-NetFirewallRule @rule -ErrorAction Stop | Out-Null
     } else {
         New-NetFirewallRule @rule -DisplayName 'nav-win T3 Code local network' -ErrorAction Stop | Out-Null
     }
+    return $true
 }
 
-function Start-T3LanService([string]$cli) {
-    $homePath = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
+function Get-T3AccessStatus([string]$cli) {
+    $status = (Invoke-InstallCommand $cli @('status', '--json') 15) -join [Environment]::NewLine | ConvertFrom-Json
+    if ($status.service.installed -isnot [bool] -or $status.lan.enabled -isnot [bool]) {
+        throw 'T3 Code returned an incomplete service status.'
+    }
+    return $status
+}
+
+function Invoke-T3ServiceConfiguration([string]$cli, [string]$homePath, [switch]$Preview) {
+    $task = Get-T3ServiceTask
+    if ($task -and !(Test-T3TaskHome $task $homePath)) {
+        Write-StepDetail "The existing T3 Code task does not match the current Windows user and T3 home ($homePath). Review it before retrying."
+        return 'Action'
+    }
+    if ($task.State -eq 'Disabled' -or $task.Settings.Enabled -eq $false) {
+        Write-StepDetail 'The existing T3 Code task is disabled. Review it in Task Scheduler before retrying.'
+        return 'Action'
+    }
+    $status = if ($cli) { Get-T3AccessStatus $cli }
+    if ($status.service.supported -eq $false) {
+        Write-StepDetail 'T3 Code reports that background service setup is unavailable.'
+        return 'Action'
+    }
+    if ($status.service.otherBaseDir -or ($task -and !$status.service.installed) -or
+        (!$task -and $status.service.installed)) {
+        Write-StepDetail 'T3 Code and Windows report different service registrations. Review the existing service before retrying.'
+        return 'Action'
+    }
     $file = Join-Path $homePath 'service.env'
     $settings = if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::ReadAllText($file) } else { '' }
-    $hostOverride = '(?m)^[ \t]*(?:export[ \t]+)?T3CODE_HOST[ \t]*=[^\r\n]*(?:\r?\n|$)'
-    $desktopFile = Join-Path $env:USERPROFILE '.t3\userdata\desktop-settings.json'
+    if ($status.lan.hostOverride -or $env:T3CODE_HOST -or
+        $settings -match '(?m)^[ \t]*(?:export[ \t]+)?T3CODE_HOST[ \t]*=') {
+        Write-StepDetail 'T3 Code has a custom T3CODE_HOST binding. Review it before enabling LAN access.'
+        return 'Action'
+    }
+    $desktopFile = Join-Path $homePath 'userdata\desktop-settings.json'
     $desktopSettings = if (Test-Path -LiteralPath $desktopFile -PathType Leaf) {
         [IO.File]::ReadAllText($desktopFile) | ConvertFrom-Json
     } else { [pscustomobject]@{} }
     if ($desktopSettings -isnot [pscustomobject]) { throw 'T3 Code desktop settings must contain a JSON object.' }
-    Write-StepDetail 'Set localEnvironmentEnabled to false so the desktop client uses the server.'
-    Write-StepDetail 'Configure the T3 Code service task to run with highest privileges for this Windows account.'
-    $removedHost = $settings -match $hostOverride
-    if ($removedHost) { Write-T3SettingsFile $file ([regex]::Replace($settings, $hostOverride, '')) }
-
-    Invoke-RecipeCommand $cli @('up', '--lan', '--yes') | Write-StepOutput
-    $status = (Invoke-RecipeCommand $cli @('status', '--json')) -join [Environment]::NewLine | ConvertFrom-Json
-    if (!$status.service.installed -or $status.service.otherBaseDir -or
-        $status.lan.enabled -ne $true -or $null -ne $status.lan.hostOverride) {
-        throw 'T3 Code did not confirm an installed service with LAN access enabled.'
+    $needsUp = !$status.service.installed -or !$status.lan.enabled
+    $needsStart = $task -and $task.State -ne 'Running'
+    $needsFirewall = !$task -or !(Sync-T3LanFirewallRule $task)
+    $needsDesktop = $desktopSettings.localEnvironmentEnabled -isnot [bool] -or $desktopSettings.localEnvironmentEnabled
+    if ($needsUp -and $task -and $cli -ne (Get-T3TaskProgram $task)) {
+        Write-StepDetail 'Review the existing T3 Code service runtime before changing its LAN settings.'
+        return 'Action'
     }
-    $task = Set-T3ServiceTaskElevation "t3code-$env:USERDOMAIN-$env:USERNAME" $removedHost
-    Set-T3LanFirewallRule $task
-    if ($desktopSettings.localEnvironmentEnabled -isnot [bool] -or $desktopSettings.localEnvironmentEnabled) {
+    if (!$needsUp -and !$needsStart -and !$needsFirewall -and !$needsDesktop) {
+        Write-StepDetail 'The existing T3 Code service and LAN access are ready.'
+        return 'Ready'
+    }
+    if ($needsUp) { Write-StepDetail 'Enable the T3 Code background service and LAN access.' }
+    elseif ($needsStart) { Write-StepDetail 'Start the existing T3 Code background service.' }
+    if ($needsFirewall) { Write-StepDetail 'Allow the T3 Code service through Windows Firewall from the local subnet.' }
+    if ($needsDesktop) { Write-StepDetail 'Set the desktop client to use the T3 Code service.' }
+    if ($Preview) { return 'Planned' }
+
+    Write-StepProgress 'Configuring'
+    $newService = !$task
+    if ($needsUp) {
+        Invoke-InstallCommand $cli @('up', '--lan', '--yes') 120 -LiveOutput | Out-Null
+        $status = Get-T3AccessStatus $cli
+        $configuredTask = Get-T3ServiceTask
+        if (!$status.service.installed -or $status.service.otherBaseDir -or !$status.lan.enabled -or
+            $status.lan.hostOverride -or !$configuredTask -or !(Test-T3TaskHome $configuredTask $homePath)) {
+            throw 'T3 Code did not confirm an installed service with LAN access enabled.'
+        }
+        if ($newService) { Initialize-T3ServiceTask $configuredTask }
+        $task = $configuredTask
+    }
+    if (!$newService -and $task.State -ne 'Running') {
+        $task = Get-T3ServiceTask
+        if (!$task -or !(Test-T3TaskHome $task $homePath) -or $task.State -eq 'Disabled') {
+            throw 'The T3 Code service registration changed before it could be started.'
+        }
+        if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task -ErrorAction Stop }
+    }
+    $task = Wait-T3ServiceRunning $homePath
+    if (!(Sync-T3LanFirewallRule $task)) {
+        $null = Sync-T3LanFirewallRule $task -WriteRule
+        if (!(Sync-T3LanFirewallRule $task)) { throw 'The local-subnet firewall rule could not be verified.' }
+    }
+    if ($needsDesktop) {
         $desktopSettings | Add-Member -NotePropertyName localEnvironmentEnabled -NotePropertyValue $false -Force
         Write-T3SettingsFile $desktopFile ($desktopSettings | ConvertTo-Json -Depth 100)
     }
-    Write-StepDetail 'Verified LAN access is enabled and allowed through Windows Firewall from the local subnet. Reopen the desktop client to use the updated setting.'
+    Write-StepDetail 'Verified LAN access and the local-subnet firewall rule.'
     return 'Ready'
 }
 
@@ -325,40 +477,77 @@ function Start-RecipeBitLocker {
     return 'BitLockerSetup'
 }
 
+function Get-UacSettings {
+    Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+}
+
+function Test-UacNeverNotify($settings) {
+    return ($settings.ConsentPromptBehaviorAdmin -eq 0 -and $settings.PromptOnSecureDesktop -eq 0)
+}
+
 function Set-RecipeUac {
-    $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-    $current = Get-ItemProperty -LiteralPath $path
+    $current = Get-UacSettings
     Write-StepDetail "Current administrator prompt: $($current.ConsentPromptBehaviorAdmin). Proposed: Never notify."
-    if ($current.ConsentPromptBehaviorAdmin -eq 0 -and $current.PromptOnSecureDesktop -eq 0) { return 'Ready' }
+    if (Test-UacNeverNotify $current) { return 'Ready' }
     if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) {
         Write-StepDetail 'Review UAC with the organization that manages this domain-joined PC.'
         return 'Action'
     }
     if (!$Apply) { return 'Planned' }
-    Set-ItemProperty -LiteralPath $path -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
-    Set-ItemProperty -LiteralPath $path -Name PromptOnSecureDesktop -Value 0 -Type DWord
+    Set-ItemProperty -LiteralPath $current.PSPath -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
+    Set-ItemProperty -LiteralPath $current.PSPath -Name PromptOnSecureDesktop -Value 0 -Type DWord
     return 'Ready'
+}
+
+function Get-ManagedExecutionPolicy($policies) {
+    $policies | Where-Object { $_.Scope -in 'MachinePolicy', 'UserPolicy' -and $_.ExecutionPolicy -ne 'Undefined' } |
+        Select-Object -First 1
+}
+
+function Format-ExecutionPolicyStatus($policies) {
+    $machine = ($policies | Where-Object Scope -EQ 'LocalMachine').ExecutionPolicy
+    $user = ($policies | Where-Object Scope -EQ 'CurrentUser').ExecutionPolicy
+    $managed = Get-ManagedExecutionPolicy $policies
+    $machineLabel = if ($machine -eq 'Undefined') { 'Not configured' } else { $machine }
+    # Ignore the temporary Process policy inherited by nav-win's runner.
+    $effective = if ($managed) { "$($managed.ExecutionPolicy) (Group Policy)" }
+        elseif ($user -ne 'Undefined') { "$user (current-user override)" }
+        elseif ($machine -ne 'Undefined') { $machine }
+        else { 'Restricted (Windows default)' }
+    return "Machine default: $machineLabel. Effective for this user: $effective."
 }
 
 function Set-RecipeExecutionPolicy {
     $policies = Get-ExecutionPolicy -List
-    $current = ($policies | Where-Object Scope -EQ 'CurrentUser').ExecutionPolicy
-    Write-StepDetail "Current user: $current. Proposed: Unrestricted for Windows PowerShell."
-    if ($policies | Where-Object { $_.Scope -in 'MachinePolicy', 'UserPolicy' -and $_.ExecutionPolicy -ne 'Undefined' }) {
+    $current = ($policies | Where-Object Scope -EQ 'LocalMachine').ExecutionPolicy
+    Write-StepDetail (Format-ExecutionPolicyStatus $policies)
+    if ($current -eq 'Bypass') {
+        Write-StepDetail 'The machine default is already set to Bypass.'
+        return 'Ready'
+    }
+    $managed = Get-ManagedExecutionPolicy $policies
+    if ($managed -and $managed.ExecutionPolicy -ne 'Bypass') {
         Write-StepDetail 'Group Policy controls script execution. Review it with your administrator.'
         return 'Action'
     }
-    if ($current -eq 'Unrestricted') { return 'Ready' }
-    if (!$Apply) { return 'Planned' }
-    # The runner starts with RemoteSigned at Process scope. Remove that temporary
-    # override while the cmdlet writes and checks the explicitly selected user policy.
-    $processPolicy = [Environment]::GetEnvironmentVariable('PSExecutionPolicyPreference', 'Process')
-    try {
-        [Environment]::SetEnvironmentVariable('PSExecutionPolicyPreference', $null, 'Process')
-        Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy Unrestricted -Force
-    } finally {
-        [Environment]::SetEnvironmentVariable('PSExecutionPolicyPreference', $processPolicy, 'Process')
+    if ($ResumingPreferences -and !$preferences.MachinePowerShellPolicyApproved) {
+        Write-StepDetail 'This saved plan predates machine-wide PowerShell setup. Review the setting and click Apply and verify.'
+        return 'Action'
     }
-    if ((Get-ExecutionPolicy -Scope CurrentUser) -ne 'Unrestricted') { throw 'The user execution policy did not change.' }
+    if (!$Apply) {
+        Write-StepDetail 'Proposed machine default: Bypass for Windows PowerShell.'
+        return 'Planned'
+    }
+    try {
+        Set-ExecutionPolicy -Scope LocalMachine -ExecutionPolicy Bypass -Force -ErrorAction Stop
+    } catch {
+        # A higher-priority scope, including the runner's Process policy, can mask the write.
+        if ($_.FullyQualifiedErrorId -notmatch '^ExecutionPolicyOverride(?:,|$)') { throw }
+    }
+    $policies = Get-ExecutionPolicy -List
+    if (($policies | Where-Object Scope -EQ 'LocalMachine').ExecutionPolicy -ne 'Bypass') {
+        throw 'The machine execution policy did not change.'
+    }
+    Write-StepDetail (Format-ExecutionPolicyStatus $policies)
     return 'Ready'
 }

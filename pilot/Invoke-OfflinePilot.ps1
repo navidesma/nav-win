@@ -1039,103 +1039,197 @@ function Invoke-BundledPackage([string]$id, $package) {
     return 'Ready'
 }
 
-function Invoke-T3CodeStep([switch]$InstallDesktop) {
-    $serverPackage = $packages.t3cli
-    $t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $env:USERPROFILE '.t3' }
-    $serverRoot = Join-Path $t3Home 'runtime\versions'
-    $versionPath = Join-Path $serverRoot $serverPackage.version
-    $server = Join-Path $versionPath 't3.exe'
-    $sentinel = Join-Path $versionPath '.install-complete'
-    $cached = (Test-Path -LiteralPath $server -PathType Leaf) -and
-        (Test-Path -LiteralPath $sentinel -PathType Leaf) -and
-        ([IO.File]::ReadAllText($sentinel).Trim() -eq $serverPackage.version)
-    $bin = if (![string]::IsNullOrWhiteSpace($env:T3CODE_INSTALL_BIN_DIR)) {
-        [IO.Path]::GetFullPath($env:T3CODE_INSTALL_BIN_DIR.Trim())
-    } else { Join-Path $env:USERPROFILE '.local\bin' }
-    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-    $existing = Get-Command -Name t3 -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    $installCommand = $true
-    $launcher = Join-Path $bin 't3.cmd'
-    foreach ($candidate in @($existing.Source, $launcher) | Where-Object { $_ } | Select-Object -Unique) {
-        if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+function Get-T3CommandVersion([string]$command, [switch]$Exact) {
+    if (!$command -or !(Test-Path -LiteralPath $command -PathType Leaf)) { return }
+    try {
+        $reported = Invoke-InstallCommand $command @('--version') 10 | Select-Object -First 1
+        if ($reported -match '^t3 v((\d+\.\d+\.\d+)(?:[-+][\w.+-]+)?)$') {
+            if ($Exact) { return $Matches[1] }
+            return [version]$Matches[2]
+        }
+    } catch [OperationCanceledException] { throw }
+    catch { Write-StepDetail "Could not reuse the T3 command at $command." }
+}
+
+function Test-T3LauncherAvailableOffline([string]$path, [string]$t3Home) {
+    if ($path -match '[\\/]_npx[\\/]' -or !(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    if ([IO.Path]::GetExtension($path) -ne '.cmd' -or
+        (Get-Content -LiteralPath $path -Raw) -notmatch 'node_modules[\\/]t3[\\/]') { return $true }
+
+    # An npm shim downloads its matching runtime on first use, even for --version.
+    $packageFile = Join-Path (Split-Path -Parent $path) 'node_modules\t3\package.json'
+    if (!(Test-Path -LiteralPath $packageFile -PathType Leaf)) { return $false }
+    $package = Get-Content -LiteralPath $packageFile -Raw | ConvertFrom-Json
+    if ($package.name -ne 't3' -or $package.version -notmatch '^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$') { return $false }
+    $runtimePath = Join-Path $t3Home "runtime\versions\$($package.version)"
+    $sentinel = Join-Path $runtimePath '.install-complete'
+    return ((Test-Path -LiteralPath (Join-Path $runtimePath 't3.exe') -PathType Leaf) -and
+        (Test-Path -LiteralPath $sentinel -PathType Leaf) -and [IO.File]::ReadAllText($sentinel).Trim() -eq $package.version)
+}
+
+function Find-T3Command([string]$t3Home, [string]$bin, [version]$minimum) {
+    $paths = @(Get-Command -Name t3 -All -CommandType Application -ErrorAction SilentlyContinue |
+        ForEach-Object Source)
+    foreach ($directory in $bin, (Join-Path $t3Home 'bin'), (Join-Path $env:USERPROFILE '.t3\bin'),
+        (Join-Path $env:USERPROFILE '.local\bin')) {
+        $paths += (Join-Path $directory 't3.cmd'), (Join-Path $directory 't3.exe')
+    }
+    foreach ($path in $paths | Where-Object { $_ } | Select-Object -Unique) {
         try {
-            $version = Invoke-RecipeCommand $candidate @('--version') | Select-Object -First 1
-        } catch [OperationCanceledException] { throw }
-        catch {
-            Write-StepDetail "Could not reuse the T3 command at $candidate."
+            if (!(Test-T3LauncherAvailableOffline $path $t3Home)) { continue }
+        } catch {
+            Write-StepDetail "Could not read the T3 launcher at $path."
             continue
         }
-        if ($version -match '^t3 v(\d+\.\d+\.\d+)' -and [version]$Matches[1] -ge [version]$serverPackage.version) {
-            $server = $candidate
-            $cached = $true
-            $installCommand = $false
-            $bin = Split-Path -Parent $server
-            Write-StepDetail "Reuse $version at $server."
-            break
+        $version = Get-T3CommandVersion $path
+        if ($version -and $version -ge $minimum) {
+            Write-StepDetail "Reuse t3 v$version at $path."
+            return $path
         }
     }
-    $archive = $null
-    if (!$cached) {
-        $archive = Get-VerifiedPayload $serverPackage
-        Write-StepDetail "Stage the T3 Code $($serverPackage.version) server from the offline bundle."
+}
+
+function Find-T3CachedRuntime([string]$root, [version]$minimum) {
+    if (!(Test-Path -LiteralPath $root -PathType Container)) { return }
+    $versions = foreach ($directory in Get-ChildItem -LiteralPath $root -Directory) {
+        if ($directory.Name -match '^(\d+\.\d+\.\d+)(?:[-+][\w.+-]+)?$') {
+            $version = $null
+            if ([version]::TryParse($Matches[1], [ref]$version) -and $version -ge $minimum) {
+                [pscustomobject]@{ Directory = $directory; Version = $version; Stable = $directory.Name -notmatch '-' }
+            }
+        }
+    }
+    foreach ($entry in $versions | Sort-Object Version, Stable -Descending) {
+        $directory = $entry.Directory
+        $command = Join-Path $directory.FullName 't3.exe'
+        $sentinel = Join-Path $directory.FullName '.install-complete'
+        if ((Test-Path -LiteralPath $sentinel -PathType Leaf) -and
+            [IO.File]::ReadAllText($sentinel).Trim() -eq $directory.Name -and
+            (Get-T3CommandVersion $command -Exact) -ceq $directory.Name) {
+            return $command
+        }
+    }
+}
+
+function Install-T3BundledRuntime([string]$archive, [string]$serverRoot, [string]$version) {
+    Write-StepProgress 'Installing'
+    $versionPath = Join-Path $serverRoot $version
+    if (Test-Path -LiteralPath $versionPath) {
+        throw "An incomplete T3 Code runtime is already present at $versionPath. Review it before retrying."
+    }
+    [IO.Directory]::CreateDirectory($serverRoot) | Out-Null
+    $temporary = Join-Path $serverRoot ([guid]::NewGuid().ToString())
+    try {
+        [IO.Directory]::CreateDirectory($temporary) | Out-Null
+        $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        Invoke-RecipeCommand $tar @('-xf', $archive, '-C', $temporary, '--strip-components=1') | Write-StepOutput
+        $entry = Join-Path $temporary 't3.exe'
+        if ((Get-T3CommandVersion $entry -Exact) -cne $version) {
+            throw 'The extracted T3 Code runtime reported an unexpected version.'
+        }
+        # The vendor service installer recognizes this marker after validating a pinned runtime.
+        [IO.File]::WriteAllText((Join-Path $temporary '.install-complete'), $version)
+        for ($attempt = 0; ; $attempt++) {
+            try {
+                [IO.Directory]::Move($temporary, $versionPath)
+                break
+            } catch [UnauthorizedAccessException], [IO.IOException] {
+                # The runtime or scanner can briefly hold the extracted files open.
+                if ($attempt -ge 5 -or (Test-Path -LiteralPath $versionPath)) { throw }
+                Start-Sleep -Seconds 1
+            }
+        }
+        return Join-Path $versionPath 't3.exe'
+    } finally {
+        if (Test-Path -LiteralPath $temporary) {
+            $resolved = (Resolve-Path -LiteralPath $temporary).ProviderPath
+            if ($resolved -eq $temporary -and (Split-Path -Parent $resolved) -eq $serverRoot) {
+                Remove-Item -LiteralPath $resolved -Recurse -Force
+            }
+        }
+    }
+}
+
+function Invoke-T3Provisioning([string]$t3Home, [string]$bin) {
+    $serverPackage = $packages.t3cli
+    $minimum = [version]$serverPackage.version
+    $serverRoot = Join-Path $t3Home 'runtime\versions'
+    $task = Get-T3ServiceTask
+    if ($task -and !(Test-T3TaskHome $task $t3Home)) {
+        Write-StepDetail "The existing T3 Code task does not match the current Windows user and T3 home ($t3Home). Review it before retrying."
+        return 'Action'
     }
 
-    if ($installCommand) {
-        Write-StepDetail "Install the t3 shell command in $bin."
-    }
-    Write-StepDetail 'Enable the T3 Code background service and LAN access, and configure the desktop client to use the service.'
-    if ($InstallDesktop) {
-        $status = Invoke-BundledPackage 't3code' $packages.t3code
-        if ($status -ne 'Ready') { return $status }
-    }
-    if (!$Apply) { return 'Planned' }
-    if ($archive) {
-        Write-StepProgress 'Installing'
-        if (Test-Path -LiteralPath $versionPath) {
-            throw "An incomplete T3 Code runtime is already present at $versionPath. Review it before retrying."
+    $launcher = Find-T3Command $t3Home $bin $minimum
+    $taskProgram = if ($task) { Get-T3TaskProgram $task }
+    $serviceCli = if ($taskProgram -and $taskProgram.StartsWith($serverRoot + '\', [StringComparison]::OrdinalIgnoreCase) -and
+        (Split-Path -Leaf $taskProgram) -eq 't3.exe' -and (Get-T3CommandVersion $taskProgram)) { $taskProgram }
+    $runtime = if (!$task -or !$launcher) { Find-T3CachedRuntime $serverRoot $minimum }
+    $probe = if ($serviceCli) { $serviceCli } elseif ($launcher) { $launcher } else { $runtime }
+    $servicePlan = Invoke-T3ServiceConfiguration $probe $t3Home -Preview
+    if ($servicePlan -eq 'Action') { return $servicePlan }
+
+    $newLauncher = Join-Path $bin 't3.cmd'
+    if (!$launcher) {
+        if ($bin.Contains(';')) {
+            Write-StepDetail "The T3 launcher folder cannot be added to PATH because it contains a semicolon: $bin"
+            return 'Action'
         }
-        [IO.Directory]::CreateDirectory($serverRoot) | Out-Null
-        $temporary = Join-Path $serverRoot ([guid]::NewGuid().ToString())
-        try {
-            [IO.Directory]::CreateDirectory($temporary) | Out-Null
-            $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-            Invoke-RecipeCommand $tar @('-xf', $archive, '-C', $temporary, '--strip-components=1') | Write-StepOutput
-            $entry = Join-Path $temporary 't3.exe'
-            if (!(Test-Path -LiteralPath $entry -PathType Leaf)) {
-                throw 'The verified T3 Code archive does not contain t3.exe.'
-            }
-            $version = Invoke-RecipeCommand $entry @('--version') | Select-Object -First 1
-            if ($version -ne "t3 v$($serverPackage.version)") { throw 'The extracted T3 Code runtime reported an unexpected version.' }
-            # The vendor service installer recognizes this marker after validating a pinned runtime.
-            [IO.File]::WriteAllText((Join-Path $temporary '.install-complete'), $serverPackage.version)
-            for ($attempt = 0; ; $attempt++) {
-                try {
-                    [IO.Directory]::Move($temporary, $versionPath)
-                    break
-                } catch [UnauthorizedAccessException], [IO.IOException] {
-                    # The runtime or scanner can briefly hold the extracted files open.
-                    if ($attempt -ge 5 -or (Test-Path -LiteralPath $versionPath)) { throw }
-                    Start-Sleep -Seconds 1
-                }
-            }
-        } finally {
-            if (Test-Path -LiteralPath $temporary) {
-                $resolved = (Resolve-Path -LiteralPath $temporary).ProviderPath
-                if ($resolved -eq $temporary -and (Split-Path -Parent $resolved) -eq $serverRoot) {
-                    Remove-Item -LiteralPath $resolved -Recurse -Force
-                }
-            }
+        if (Test-Path -LiteralPath $newLauncher) {
+            Write-StepDetail "Review the existing T3 launcher at $newLauncher. It will not be overwritten."
+            return 'Action'
         }
+        Write-StepDetail "Install the t3 shell command at $newLauncher."
     }
-    if ($installCommand) {
-        Invoke-RecipeCommand $server @('install') | Write-StepOutput
+    $archive = if ((!$launcher -or !$task) -and !$runtime) {
+        Write-StepDetail "Stage the T3 Code $($serverPackage.version) runtime from the offline bundle."
+        Get-VerifiedPayload $serverPackage
     }
-    Add-RecipeUserPath $bin | Out-Null
-    $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-    $command = Get-RecipeCommand @('t3') 'T3 Code'
-    Invoke-RecipeCommand $command @('--version') | Write-StepOutput
-    return Start-T3LanService $server
+    $desktop = Invoke-BundledPackage 't3code' $packages.t3code
+    if ($desktop -ne 'Ready') { return $desktop }
+    if (!$Apply) {
+        if ($launcher -and $servicePlan -eq 'Ready') { return 'Ready' }
+        return 'Planned'
+    }
+    if (!$launcher) { $launcher = Find-T3Command $t3Home $bin $minimum }
+    if ($archive -and (!$launcher -or !$task)) {
+        $runtime = Install-T3BundledRuntime $archive $serverRoot $serverPackage.version
+        if (!$launcher) { $launcher = Find-T3Command $t3Home $bin $minimum }
+    }
+    if (!$launcher) {
+        if (Test-Path -LiteralPath $newLauncher) {
+            Write-StepDetail "Another T3 launcher appeared at $newLauncher. Review that file before retrying."
+            return 'Action'
+        }
+        Invoke-InstallCommand $runtime @('install') 30 -LiveOutput | Out-Null
+        $version = Get-T3CommandVersion $newLauncher
+        if (!$version -or $version -lt $minimum) { throw "T3 Code did not install a compatible launcher at $newLauncher." }
+        Add-RecipeUserPath $bin | Out-Null
+        $launcher = $newLauncher
+    }
+    if ($servicePlan -eq 'Ready') { return 'Ready' }
+    if (!$serviceCli) { $serviceCli = if ($task) { $launcher } else { $runtime } }
+    return Invoke-T3ServiceConfiguration $serviceCli $t3Home
+}
+
+function Invoke-T3CodeStep {
+    $oldHome = $env:T3CODE_HOME
+    $oldBin = $env:T3CODE_INSTALL_BIN_DIR
+    $oldPath = $env:Path
+    try {
+        $homePath = @($oldHome, [Environment]::GetEnvironmentVariable('T3CODE_HOME', 'User'),
+            (Join-Path $env:USERPROFILE '.t3')) | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+        $bin = @($oldBin, [Environment]::GetEnvironmentVariable('T3CODE_INSTALL_BIN_DIR', 'User'),
+            (Join-Path $env:USERPROFILE '.local\bin')) | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+        $env:T3CODE_HOME = [IO.Path]::GetFullPath($homePath.Trim())
+        $env:T3CODE_INSTALL_BIN_DIR = [IO.Path]::GetFullPath($bin.Trim())
+        $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+        return Invoke-T3Provisioning $env:T3CODE_HOME $env:T3CODE_INSTALL_BIN_DIR
+    } finally {
+        $env:T3CODE_HOME = $oldHome
+        $env:T3CODE_INSTALL_BIN_DIR = $oldBin
+        $env:Path = $oldPath
+    }
 }
 
 function Invoke-DockerSmokeTest {
@@ -1220,7 +1314,7 @@ function Invoke-Step([string]$stepName, [scriptblock]$action) {
 
 if ($InventoryJson) {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    [pscustomobject]@{ Apps = @(Get-AppInventory) } | ConvertTo-Json -Compress -Depth 3
+    [pscustomobject]@{ Apps = @(Get-AppInventory); Settings = Get-RecipeInventory } | ConvertTo-Json -Compress -Depth 4
     exit
 }
 
@@ -1259,8 +1353,6 @@ try {
     if ('Codex' -in $selection) { $result.Codex = Invoke-Step 'Codex' ${function:Invoke-CodexStep} }
     if ('Greenshot' -in $selection) { $result.Greenshot = Invoke-Step 'Greenshot' ${function:Invoke-GreenshotStep} }
     if ('T3Code' -in $selection) {
-        $result['T3 Code'] = Invoke-Step 'T3 Code' { Invoke-T3CodeStep -InstallDesktop }
-    } elseif (Get-RegisteredPackage $packages.t3code) {
         $result['T3 Code'] = Invoke-Step 'T3 Code' ${function:Invoke-T3CodeStep}
     }
     if ('Sandbox' -in $selection) {

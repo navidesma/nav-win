@@ -16,6 +16,8 @@ namespace NavWin
         [DataMember] public bool BitLocker { get; set; }
         [DataMember] public bool Uac { get; set; } = true;
         [DataMember] public bool PowerShell { get; set; } = true;
+        // Older saved plans only approved the current-user policy.
+        [DataMember(EmitDefaultValue = false)] public bool MachinePowerShellPolicyApproved { get; set; }
         [DataMember] public string Components { get; set; }
         public RecipePreferences Copy() => (RecipePreferences)MemberwiseClone();
 

@@ -44,9 +44,9 @@ The full catalog is the target inventory. Individual entries need offline valida
 
 - **Development:** Offer Git name and email. Run PostgreSQL at the end of provisioning and add its detected `bin` directory to the current user's `PATH`.
 - **Desktop:** Select Chrome as the initial browser default and have the user confirm it in Windows Settings. The Greenshot installation step enables startup at sign-in and assigns Print Screen to region capture.
-- **T3 Code:** Install the desktop app when selected. For existing and newly installed desktop clients, automatically set up the shell command and background service with `t3 up --lan` and allow local-subnet connections. Remote clients pair with a code.
+- **T3 Code:** When selected, reuse compatible desktop and standalone launchers in place. Configure missing pieces of the desktop app, background service, and local-subnet access. Preserve a matching service task and require review for a different T3 home or custom host binding.
 - **Windows features:** Offer Sandbox when supported. Keep TPM available for other Windows features. Offer control over automatic device encryption. For opt-in BitLocker, use a password as the only regular drive-unlock method, with no TPM-based protector. Offer a recovery password backup for emergency access and an explicit option to skip creating one when policy allows.
-- **Advanced options:** Select UAC Never notify and unrestricted Windows PowerShell for the current user by default.
+- **Advanced options:** Select UAC Never notify and Windows PowerShell Bypass at machine scope by default. Show the machine default and any higher-priority policy for the current user.
 - **Reusable profiles:** Save app choices and user preferences. Keep passwords, tokens, and recovery keys out of exported profiles.
 
 ## BitLocker operating-system drive recipe

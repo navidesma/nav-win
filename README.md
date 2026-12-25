@@ -1,80 +1,86 @@
-# nav-win
+<p align="center">
+  <img src="docs/images/nav-win-icon.png" width="76" height="76" alt="nav-win app icon">
+</p>
 
-**Windows, ready from day zero.**
+<h1 align="center">nav-win</h1>
 
-nav-win is Navid Esmaeilzadeh’s personal recipe for a Windows developer and power-user workstation. It defines which apps to install, how to configure them, and which Windows defaults make the machine ready to use. Users can start with the recommended choices, skip apps, and add their own preferences.
+<p align="center"><strong>Your Windows workstation, on a USB drive.</strong></p>
 
-## What it will do
+<p align="center">
+  <img src="docs/images/nav-win-hero.svg" width="640" alt="A blue USB drive marked with the Windows, Git, Ubuntu, and Docker logos">
+</p>
 
-1. **Build the package on a connected machine.** Stage the official installers and their dependencies.
-2. **Run the package after signing in to Windows.** Open the wizard from the machine's single administrator account and approve Windows' elevation prompt if shown. Choose which bundled apps and settings to apply.
-3. **Finish offline.** Install from local files, apply system and account preferences, and resume provisioning after any required restart.
+nav-win is Navid Esmaeilzadeh’s highly opinionated recipe for setting up a Windows PC. It spells out which apps he installs on a workstation for development and power use, how he configures them, and which Windows defaults he prefers to change. Every app is optional, and the settings are yours to review.
 
-The package can be carried on a USB drive or copied locally. If you want a debloated Windows install, we recommend preparing the machine with [WinUtil’s Win11 Creator](https://winutil.christitus.com/guides/win11creator/) and running nav-win after you sign in. Stock Windows is also supported.
+Large downloads such as WSL, Ubuntu, and Docker Desktop can take a long time or fail midway. nav-win moves those downloads to a connected machine before setup day. Carry the finished bundle on a USB drive, open the desktop wizard as soon as you sign in to Windows, and use the local installers even with the internet disconnected.
 
-The offline pilot baseline is **Windows 11 26H2 Enterprise x64**. nav-win accepts x64 Windows 11 Pro and Enterprise starting with 24H2. Individual components may require Windows features or virtualization that the current environment lacks.
+## What nav-win configures
 
-### Desktop workflow
+![The nav-win recipe sets UAC to Never notify and Windows PowerShell to Bypass by default. When you select T3 Code, it sets up the desktop client, CLI, background service, and local network access.](docs/images/workstation-recipe.svg)
 
-- **One approved restart when possible.** Finish every selected change that can safely run before reboot, then explain what is ready and offer **Restart now** or **Later**.
-- **Automatic resume after sign-in.** Reopen nav-win for the same account, verify completed steps, and continue the saved plan. If the bundle is missing, show how to reconnect it.
-- **Detailed installation progress.** Overall progress stays visible while you scroll through per-step details, including PowerShell commands and installer exit codes.
-- **Pause, skip, and reapply.** Pause after the current step, then resume or use **Back** to change the plan. **Apply and verify** reuses compatible installed apps. **Skip** appears when an app has been active for 30 seconds. Windows servicing may need to finish an operation already in progress.
+### Selected by default
 
-See [Project decisions](DECISIONS.md) for scope, architecture, and the proposed app catalog, and [Roadmap](ROADMAP.md) for milestones and acceptance criteria.
+These are Navid’s defaults for a personal workstation. Review the current and proposed settings in **Configuration** and clear any changes you want to skip before clicking **Apply and verify**.
 
-## Build and run the desktop app
+| Setting | What the recipe does |
+| --- | --- |
+| **UAC notifications** | Sets administrator elevation prompts to **Never notify**. Administrators can elevate without a consent prompt. The wizard asks for review on domain-joined PCs if the setting would need to change. [Microsoft’s UAC settings reference](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/settings-and-configuration) |
+| **Windows PowerShell** | Sets the machine-wide execution policy to **Bypass**. When effective, this removes execution-policy blocks and prompts for scripts. The wizard shows the machine default and the effective setting for your account. Group Policy and per-user settings can take precedence. [Microsoft’s execution policy reference](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1) |
+| **Chrome** | Offers Chrome as the default browser. Choose or confirm it in Windows Settings when prompted. |
+| **Windows Sandbox** | Enables the feature on supported machines. Restart if Windows requests it. |
 
-On a Windows development machine with the .NET 10 SDK and the installers staged in `pilot-x64`, build the complete portable installer with:
+### Configured with your app choices
 
-```powershell
-.\Build-OfflineBundle.ps1
-```
+- **T3 Code** gets an offline setup for the desktop client and `t3` command, plus a running background service. The recipe points the desktop client at that service and configures a Windows Firewall rule for the local subnet. It reuses compatible installs and asks for review if the service task is disabled, belongs to another T3 home, or uses a custom host binding.
+- **Greenshot** starts at sign-in and takes over **Print Screen** for region capture. The wizard flags a shortcut already in use so you can resolve the conflict.
+- **Git** can use a name and email you enter in the wizard. Preview shows your current global identity before applying any changes.
+- **PostgreSQL** runs after other provisioning steps and any required restart. Complete its installer and choose a database password. nav-win adds the detected `bin` folder to your user `PATH` when needed.
+- Choosing **Ubuntu** or **Docker Desktop** adds WSL 2 to the plan. The runner reuses an existing Ubuntu distribution it can identify and checks a running Docker engine with a bundled Hello World image.
+- **Vazirmatn and custom fonts** are installed for all users from the bundle’s `fonts` folder. Matching fonts are reused, and conflicts are reported.
 
-The builder verifies the staged installers and puts the app and its verified payloads in `dist/nav-win`. By default, the bundle hard-links each payload to the staged file in `pilot-x64` so builds on the same NTFS volume share one copy on disk. Keep staged payloads read-only in your workflow. To update a payload, stage a new file or replace the old file with a separate download so existing bundles keep their original bytes.
+### Optional settings and profiles
 
-Use `-Destination` to build into a different directory and `-CopyPayloads` to build on another drive or create independent installer and font copies. Use copy mode if any staged file is a symbolic link. Copying a completed bundle to another PC or a USB drive copies the payloads along with the app. Open `nav-win.exe` from the account that will use the installed apps.
+Choose **Review automatic device encryption** to open the Windows Settings page. Choose **BitLocker** separately on a supported, clean, unmanaged OS drive to configure startup with a password. The wizard can save a recovery password to a separate drive before starting encryption. Existing protectors or organization-managed settings may require review. [BitLocker setup in nav-win](docs/using-nav-win.md#review-the-recipe-settings)
 
-1. On **Apps**, select what to include. The **Already installed** badge identifies apps without a matching nav-win installation record. This can include apps installed by older nav-win releases.
-2. On **Configuration**, review the selected settings, enter your Git identity if desired, and import or export profiles.
-3. On **Installation and verification**, review the preview and click **Apply and verify**. If Windows needs a restart, choose **Restart now** or **Later**. Keep the bundle at the same path and sign back in to the same account so nav-win can resume. If Docker Desktop needs first-run setup, open it, complete its setup, and wait for the engine to start before retrying.
+Export a profile to bring app choices and settings to your next PC. Enter passwords and recovery information in the relevant setup windows. [Setup guide](docs/using-nav-win.md)
 
-All apps are optional. Selecting Ubuntu or Docker Desktop also selects WSL 2. **Codex CLI (online)** and **OpenCode CLI (online)** require internet access when installing. Each online installer has a two-minute limit. If an online install fails, nav-win reports it and continues with independent steps. Click **Apply and verify** to retry. If npm is missing, select **Node.js 26.15.1** alongside OpenCode.
+## What goes into the workstation
 
-nav-win reuses an existing Ubuntu WSL distribution regardless of release. When several are installed, it prefers the WSL default if it can identify it as Ubuntu. Preview leaves stopped distributions alone. Apply checks unidentified distributions before installing the bundled image and reports any it cannot identify.
+![Blue vector icons for the 27 apps and features in the nav-win catalog, grouped by role](docs/images/app-catalog.svg)
 
-The bundle includes the Visual C++ Redistributable for OBS Studio and the .NET 10 SDK ZIP, which includes the Desktop Runtime for HandBrake. nav-win reuses an existing .NET 10 SDK and Desktop Runtime when both are available in the x64 .NET installation. Python 3.15.3 uses the Python Install Manager, x64 runtime archive, and release manifest listed in [the pilot manifest](pilot/packages.json).
+- Git, VS Code, Python, Node.js, Oracle JDK, and PostgreSQL for **development**.
+- WSL 2, Ubuntu, Docker Desktop, and Windows Sandbox for **Linux, containers, and isolated environments**.
+- T3 Code for **AI development**, with optional online installs for Codex CLI and OpenCode CLI.
+- **Everyday tools** include Chrome, Firefox, Notepad++, Everything, WizTree, AB Download Manager, Greenshot, OBS Studio, HandBrake, K-Lite Codec Pack, RustDesk, LocalSend, PuTTY, and WinSCP.
 
-Select **T3 Code** to install or reuse its desktop client, shell command, and background service. nav-win checks `PATH`, the desktop launcher folder, and the standalone launcher folders. It uses the bundle for missing components and only changes service, desktop, or firewall settings that need setup. A disabled task, a service registered for another T3 home, or a custom `T3CODE_HOST` binding requires review before LAN setup. If provisioning adds `t3` to your user `PATH`, sign out and back in to refresh it.
+## Build it and take it with you
 
-Bundles include the [Vazirmatn v33.003 variable font](https://github.com/rastikerdar/vazirmatn/tree/v33.003) and its [SIL Open Font License](fonts/OFL.txt). The builder hard-links files from the repository's `fonts` folder by default. To add fonts to a bundle, put your `.ttf` and `.otf` files directly in the `fonts` folder next to `nav-win.exe`. **Apply and verify** installs those fonts and Vazirmatn for all Windows users. Sign out and back in to use newly installed fonts. nav-win skips matching installed fonts and reports conflicts with existing fonts.
+1. **Prepare Windows.** For a clean Windows 11 installation, we strongly recommend Chris Titus Tech’s **WinUtil Win11 Creator** with an official Microsoft ISO. A stock Windows installation also works. Run nav-win after signing in. [WinUtil guide](https://winutil.christitus.com/guides/win11creator/)
+2. **Build your bundle.** On a connected Windows machine, download the packages listed in the manifest, stage them in the repository’s `pilot-x64` folder, and run the builder. It verifies the files and creates a portable folder. [Build guide](docs/building.md)
+3. **Run it from USB.** Copy the full `dist/nav-win` folder to a USB drive. On the target PC, open `nav-win.exe`, choose your apps and settings, then click **Apply and verify**. Keep the bundle available at the same path if Windows needs a restart. [Setup guide](docs/using-nav-win.md)
 
-### Configuration and profiles
+The target is **Windows 11 Pro or Enterprise, x64, 24H2 or later**. The offline pilot was verified on Windows 11 26H2 Enterprise x64. WSL, Docker Desktop, and Sandbox depend on supported hardware and Windows features. Codex CLI and OpenCode CLI need an internet connection during setup.
 
-Chrome as the default browser, Windows Sandbox, UAC Never notify, and a machine-wide Windows PowerShell policy of Bypass are selected by default. Device encryption review and BitLocker setup are available by choice.
+## The setup wizard
 
-- **Configuration** shows the current global Git name and email below the editable fields. Enter values to change them. To install and configure Git in one run, also select **Git** on **Apps**. A working Git installation is reused.
-- Windows settings show the detected Sandbox and UAC state, the machine-wide Windows PowerShell default, and the effective policy for the current user. A per-user or Group Policy override can take precedence over the machine default. If an older saved plan resumes and the machine default needs to change, review the setting and click **Apply and verify**.
-- **PostgreSQL** runs at the end of provisioning when selected. If an earlier step needs a restart, PostgreSQL waits until provisioning resumes. For a fresh install, set the database password in the PostgreSQL setup window and keep **Command Line Tools** selected. nav-win adds the detected `bin` directory to your user PATH if needed.
-- The default-browser option uses an existing or selected Chrome installation. Confirm the choice in Windows Settings.
-- Select **Greenshot** under Components. nav-win installs it silently, enables startup at Windows sign-in, and assigns **Print Screen** to region capture in place of Windows Snipping Tool. These settings take effect at the next sign-in.
-- Sandbox joins the same restart workflow as WSL. **Review automatic device encryption** opens Windows Settings for review. On a clean, unmanaged OS drive, nav-win applies and verifies the local startup policy from the [BitLocker recipe](DECISIONS.md#bitlocker-operating-system-drive-recipe). In the BitLocker wizard, enter and confirm the startup password. To save a recovery password, enter the path of an existing folder on a separate local drive, such as `E:\Backups` if that folder exists. Choose **Use only the startup password** to skip the recovery file. The wizard shows the drive status and the saved recovery file path when applicable. Restart when prompted, use the startup password to unlock Windows, then run **Apply and verify** again after encryption completes.
-- Profiles store app choices and configuration preferences. Enter the BitLocker password in its wizard.
+### Choose apps
 
-## Run the offline pilot
+![The app picker with Git, Node.js, and Codex CLI selected](docs/screenshots/apps.png)
 
-The PowerShell pilot covers WSL 2, Ubuntu, and Docker Desktop and has been verified on Windows 11 26H2 Enterprise x64. Use a disposable VM with nested virtualization and 8 GB of guest RAM for Docker. Stage the files listed in [the pilot manifest](pilot/packages.json) in a folder named `pilot-x64` next to `pilot`, or supply their location with `-BundlePath`. Copy both folders to the target, disconnect it from the internet, and open Windows PowerShell as administrator from the account that will use Ubuntu and Docker.
+### Configuration
 
-On Hyper-V, PowerShell Direct can copy the bundle and collect results while the guest network adapter is disconnected. For desktop checks and installers with a window, schedule the runner as an interactive task for the signed-in test user. After enabling WSL or Windows Sandbox, wait for the guest console to finish configuring Windows features and reach sign-in. PowerShell Direct can reconnect while that work is still in progress.
+![Git identity fields, Windows settings, and profile import and export buttons](docs/screenshots/configuration.png)
 
-```powershell
-# Inspect what the runner would do.
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\pilot\Invoke-OfflinePilot.ps1 -Selected WSL,Ubuntu,Docker
+### Installation and verification
 
-# Install missing components from the bundle.
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\pilot\Invoke-OfflinePilot.ps1 -Selected WSL,Ubuntu,Docker -Apply
-```
+![Installation progress with Git running and Codex and Node.js queued](docs/screenshots/installation.png)
 
-If the runner requests a reboot, restart Windows, sign in as the same user, and rerun the same command. It detects completed steps again and reuses compatible installs. Exit code `3010` means a reboot is needed. A failed step returns `1`. Ubuntu and Docker both depend on WSL, and either can proceed when the other fails.
+## Make it yours
 
-Start Docker Desktop and complete any first-run prompts yourself. Then add `-SmokeTest` to the apply command to load the staged Hello World archive if needed and run it without pulling or container networking. Ubuntu is registered without first launch so you can create its Linux user when you open it.
+Save your selections as a profile to bring the same setup to another PC. For deeper changes, fork the repo or give a coding agent your local checkout along with your must-have apps, unwanted apps, and preferred Windows settings. Ask it to read the [package manifest](pilot/packages.json), [recipe decisions](DECISIONS.md), and [setup guide](docs/using-nav-win.md#personalize-the-recipe) before changing the recipe.
+
+## License and distribution
+
+nav-win’s source code and documentation are available under the [MIT License](LICENSE). Third-party installers, container images, and fonts have their own terms, including the [SIL Open Font License for Vazirmatn](fonts/OFL.txt). Because redistribution rights vary across those components, the project provides the recipe and builder for you to assemble your own bundle locally.
+
+See the [roadmap and test results](ROADMAP.md) for verified scenarios and current limitations.

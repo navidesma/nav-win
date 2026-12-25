@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="510" viewBox="0 0 760 510" fill="none" role="img" aria-labelledby="title description">
+  <title id="title">The nav-win configuration recipe</title>
+  <desc id="description">By default, UAC is set to Never notify and the machine-wide Windows PowerShell policy is set to Bypass. When selected, T3 Code setup covers the desktop client, command line, background service, and local network access.</desc>
+  <defs>
+    <linearGradient id="board" x1="13" y1="8" x2="683" y2="506" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1c376d"/>
+      <stop offset="1" stop-color="#081740"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" x2="0" y1="0" y2="153" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#192f5b"/>
+      <stop offset="1" stop-color="#10254d"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" x2="0" y1="0" y2="49" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#55e1ff"/>
+      <stop offset="1" stop-color="#53aaff"/>
+    </linearGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M16 0H0V16" stroke="#6587ba" stroke-opacity=".2"/>
+    </pattern>
+    <clipPath id="frame">
+      <rect x="1" y="1" width="758" height="508" rx="14"/>
+    </clipPath>
+    <g id="bolt">
+      <circle r="5" fill="#10254d" stroke="#536f9c"/>
+      <path d="M-2 2l4-4" stroke="#9ab3da" stroke-linecap="round"/>
+    </g>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect x="1" y="1" width="758" height="508" fill="url(#board)"/>
+    <rect x="11" y="11" width="738" height="488" fill="url(#grid)"/>
+    <path d="M58 67V37h27l12-12h25M699 17v25l-26 26H526l-22 22m142-64h-47l-22 22h-25M17 271h106l13 13h139m468-24h-79l-22 22H514M18 484h158l15-15h45m510 19H591l-27-27h-66" stroke="#6485bb" stroke-opacity=".65"/>
+    <path d="M24 257h64l25 23h89m522-13h-36l-20 19h-96M90 489h74m418-8h50" stroke="#92b9e8" stroke-opacity=".48" stroke-dasharray="3 5"/>
+    <g fill="#132b56" stroke="#86a9d8">
+      <circle cx="122" cy="25" r="3"/>
+      <circle cx="552" cy="48" r="3"/>
+      <circle cx="275" cy="284" r="3"/>
+      <circle cx="514" cy="282" r="3"/>
+      <circle cx="236" cy="469" r="3"/>
+    </g>
+    <rect x="12" y="12" width="736" height="486" rx="7" stroke="#4f6e9c"/>
+    <use href="#bolt" x="25" y="25"/>
+    <use href="#bolt" x="735" y="25"/>
+    <use href="#bolt" x="25" y="485"/>
+    <use href="#bolt" x="735" y="485"/>
+  </g>
+  <rect x="1" y="1" width="758" height="508" rx="14" stroke="#7c9bc8"/>
+  <path d="M44 76h672" stroke="#81a5d6"/>
+  <path d="M44 76h42" stroke="#55e1ff" stroke-width="2"/>
+
+  <g font-family="system-ui, 'Segoe UI', sans-serif">
+    <text x="44" y="58" fill="#f1f7ff" font-size="29" font-weight="730">Workstation recipe</text>
+
+    <!-- Each Windows setting sits on a separate faceplate. -->
+    <g transform="translate(44 96)">
+      <path d="M0 10 10 0h298l18 16v143H0Z" fill="#060f2a" transform="translate(0 5)"/>
+      <path d="M0 10 10 0h298l18 16v143H0Z" fill="url(#panel)" stroke="#698cc0"/>
+      <path d="M10 1h297l17 15" stroke="#a5c9fb" stroke-opacity=".58"/>
+      <path d="M19 54v-35h36m-36 118h36m251 0h-24" stroke="#7196cc" stroke-opacity=".45"/>
+      <g transform="translate(22 29)">
+        <path d="M34 1 57 10v17c0 17-11 30-23 36C22 57 11 44 11 27V10Z" fill="#10254c" stroke="#a1c6f7" stroke-width="1.7"/>
+        <path d="M34 7 52 14v13c0 13-7 24-18 30-11-6-18-17-18-30V14Z" stroke="#4d75ae" stroke-width="1.1"/>
+        <path d="M29 40h10m-15-6h20l-3-4v-6a7 7 0 0 0-14 0v6Z" stroke="#d4e5ff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="m22 13 24 31" stroke="#101e43" stroke-width="5"/>
+        <path d="m22 13 24 31" stroke="#afd0ff" stroke-width="2" stroke-linecap="round"/>
+      </g>
+      <text x="102" y="44" fill="#edf5ff" font-size="21" font-weight="690">UAC prompts</text>
+      <text x="102" y="75" fill="#aed0ff" font-size="24" font-weight="730">Never notify</text>
+      <path d="M102 95h199" stroke="#3e5a89"/>
+      <rect x="102" y="108" width="59" height="25" rx="12.5" fill="#091b3e" stroke="#7e9ac4"/>
+      <circle cx="116" cy="120.5" r="7.5" fill="#9fc5ff"/>
+      <path d="M142 117v7" stroke="#6084b7" stroke-width="1.6" stroke-linecap="round"/>
+      <text x="174" y="125" fill="#c1d4ef" font-size="12" font-weight="690" letter-spacing="1.05">ADMIN PROMPTS</text>
+    </g>
+
+    <g transform="translate(390 96)">
+      <path d="M0 10 10 0h298l18 16v143H0Z" fill="#060f2a" transform="translate(0 5)"/>
+      <path d="M0 10 10 0h298l18 16v143H0Z" fill="url(#panel)" stroke="#698cc0"/>
+      <path d="M10 1h297l17 15" stroke="#a5c9fb" stroke-opacity=".58"/>
+      <path d="M19 54v-35h36m-36 118h36m251 0h-24" stroke="#7196cc" stroke-opacity=".45"/>
+      <g transform="translate(23 35)">
+        <rect x="0" y="3" width="65" height="52" rx="5" fill="#0b1c42" stroke="#a3c6f8" stroke-width="1.6"/>
+        <path d="M1 15h63" stroke="#6187bc"/>
+        <g fill="#a8c9f5">
+          <circle cx="8" cy="9" r="1.3"/><circle cx="13" cy="9" r="1.3"/><circle cx="18" cy="9" r="1.3"/>
+        </g>
+        <path d="m15 26 10 8-10 8m16 0h17" stroke="#55e1ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M51 25h5m-5 5h5m-5 5h5" stroke="#577db7" stroke-linecap="round"/>
+      </g>
+      <text x="102" y="44" fill="#edf5ff" font-size="20" font-weight="690">Windows PowerShell</text>
+      <text x="102" y="75" fill="#55e1ff" font-size="24" font-weight="730">Bypass</text>
+      <path d="M102 95h199" stroke="#3e5a89"/>
+      <path d="M112 108h22l10 12.5-10 12.5h-22l-10-12.5Z" fill="#0e244d" stroke="#628ec4"/>
+      <path d="M116 117h9v7h-9zm4.5-3v3m0 7v3m-7.5-6.5h3m9 0h3" stroke="#c0d8ff" stroke-width="1.2"/>
+      <text x="155" y="125" fill="#c1d4ef" font-size="12" font-weight="690" letter-spacing="1.05">MACHINE DEFAULT</text>
+    </g>
+
+    <!-- Selecting T3 Code wires its four setup targets into the recipe. -->
+    <g transform="translate(44 295)">
+      <path d="M0 12 12 0h643l17 17v159H0Z" transform="translate(0 5)" fill="#060f2a"/>
+      <path d="M0 12 12 0h643l17 17v159H0Z" fill="#172e5c" stroke="#85a7d8"/>
+      <path d="M1 13 13 1h641l17 17" stroke="#aacdf8" stroke-opacity=".62"/>
+      <path d="M163 15v143" stroke="#587eb5"/>
+      <path d="M182 29h447l23 22v73l-23 21H182Z" fill="#0e2247" stroke="#345588"/>
+      <path d="M166 78h19l14 12h410m-415-13h415l23 22h17m-455 8h423l19 18h13" stroke="#587fb6"/>
+      <path d="M180 98h470" stroke="#8cb2e1" stroke-opacity=".45" stroke-dasharray="2 4"/>
+      <circle cx="199" cy="90" r="4" fill="#55caff"/>
+      <circle cx="649" cy="99" r="3" fill="#1c376d" stroke="#8cb2e1"/>
+
+      <g transform="translate(22 31)">
+        <path d="M0 0h49v30l-9 9H0Z" fill="#55e1ff"/>
+        <text x="24" y="27" text-anchor="middle" fill="#10254d" font-size="24" font-weight="800" letter-spacing="-1">T3</text>
+      </g>
+      <text x="22" y="101" fill="#f1f7ff" font-size="25" font-weight="730">T3 Code</text>
+      <text x="22" y="126" fill="#c1d4ef" font-size="12" font-weight="700" letter-spacing=".95">WHEN SELECTED</text>
+
+      <g transform="translate(209 58)">
+        <rect y="4" width="49" height="49" rx="4" fill="#070f2c"/>
+        <rect width="49" height="49" rx="4" fill="url(#tile)" stroke="#dcf3ff"/>
+        <path d="M13 14h23v16H13zm11.5 16v6m-7 0h14" stroke="#102958" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="24.5" y="72" text-anchor="middle" fill="#ecf5ff" font-size="13" font-weight="680">Desktop</text>
+      </g>
+      <g transform="translate(318 58)">
+        <rect y="4" width="49" height="49" rx="4" fill="#070f2c"/>
+        <rect width="49" height="49" rx="4" fill="url(#tile)" stroke="#dcf3ff"/>
+        <path d="m14 17 8 7-8 7m13 0h9" stroke="#102958" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="24.5" y="72" text-anchor="middle" fill="#ecf5ff" font-size="13" font-weight="680">CLI</text>
+      </g>
+      <g transform="translate(427 58)">
+        <rect y="4" width="49" height="49" rx="4" fill="#070f2c"/>
+        <rect width="49" height="49" rx="4" fill="url(#tile)" stroke="#dcf3ff"/>
+        <rect x="13" y="13" width="23" height="10" rx="1.5" stroke="#102958" stroke-width="1.8"/>
+        <rect x="13" y="26" width="23" height="10" rx="1.5" stroke="#102958" stroke-width="1.8"/>
+        <path d="M18 18h.1m-.1 13h.1m6.9-13h6m-6 13h6" stroke="#102958" stroke-width="1.7" stroke-linecap="round"/>
+        <text x="24.5" y="72" text-anchor="middle" fill="#ecf5ff" font-size="13" font-weight="680">Service</text>
+      </g>
+      <g transform="translate(536 58)">
+        <rect y="4" width="49" height="49" rx="4" fill="#070f2c"/>
+        <rect width="49" height="49" rx="4" fill="url(#tile)" stroke="#dcf3ff"/>
+        <path d="M24.5 20v7m-9 4v-4h18v4" stroke="#102958" stroke-width="1.7"/>
+        <path d="M20 13h9v7h-9zm-9 18h9v7h-9zm18 0h9v7h-9z" stroke="#102958" stroke-width="1.7" stroke-linejoin="round"/>
+        <text x="24.5" y="72" text-anchor="middle" fill="#ecf5ff" font-size="13" font-weight="680">Local network</text>
+      </g>
+    </g>
+  </g>
+</svg>

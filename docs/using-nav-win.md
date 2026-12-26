@@ -28,7 +28,8 @@ If Windows needs a restart, select **Restart now** or **Later**. Keep the bundle
 - **PostgreSQL** runs at the end of provisioning, after any restart requested by an earlier step. For a fresh install, set the database password in the installer and keep **Command Line Tools** selected. nav-win adds the detected `bin` directory to your user `PATH` as needed.
 - When selected, **T3 Code** setup checks for existing desktop and command-line launchers and sets up missing components. A disabled service task, another T3 home, or a custom `T3CODE_HOST` binding requires review before LAN setup. Sign out and back in if nav-win adds `t3` to your user `PATH`.
 - **Codex CLI** and **OpenCode CLI** run their optional installers online and have a two-minute limit each. A failure leaves independent steps running. Use **Apply and verify** to retry. Select Node.js when installing OpenCode on a machine without npm.
-- The bundle stages **Python’s install manager**, x64 runtime archive, and release manifest for offline installation. It includes the Visual C++ Redistributable for OBS Studio and the .NET 10 SDK with the Desktop Runtime for HandBrake. nav-win reuses compatible runtimes when it finds them.
+- The bundle stages **Python’s install manager**, a Python 3.15.3 x64 runtime archive, and a release manifest for offline installation. nav-win skips Python installation if it finds `python` or `py` on PATH, including a Windows app alias, or finds a registered Python installation. The Apps screen shows the version when nav-win can determine it.
+- The bundle includes the Visual C++ Redistributable for OBS Studio and the .NET 10 SDK with the Desktop Runtime for HandBrake. nav-win reuses compatible runtimes when it finds them.
 
 ## Personalize the recipe
 

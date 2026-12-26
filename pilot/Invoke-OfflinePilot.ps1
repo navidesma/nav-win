@@ -106,13 +106,7 @@ function Get-InstalledAppIdentity([string]$id) {
             if (!$opencode) { $opencode = Join-Path $env:APPDATA 'npm\opencode.cmd' }
             return Get-InstalledFileIdentity $opencode
         }
-        'python' {
-            $legacy = Get-RegisteredPackage $packages.python
-            if ($legacy) {
-                return "$($legacy.PSPath)|$($legacy.DisplayVersion)|$($legacy.InstallDate)|$($legacy.InstallLocation)"
-            }
-            return Get-InstalledFileIdentity (Find-PythonRuntime)
-        }
+        'python' { return (Find-ExistingPython (Find-PythonRuntime)).Identity }
         default {
             $registration = Get-RegisteredPackage $packages.$id
             if ($registration) {
@@ -155,6 +149,10 @@ function Get-AppInventory {
                 $osVersion = $ubuntu.Distro.OsVersion
                 $unverified = $ubuntu.Unverified.Count -gt 0
                 $ubuntu.Distro.PSChildName
+            } elseif ($id -eq 'python') {
+                $python = Find-ExistingPython (Find-PythonRuntime)
+                $osVersion = $python.Version
+                $python.Identity
             } else { Get-InstalledAppIdentity $id }
             $receipt = $receipts.$id
             $status = if ($receipt -eq "PendingRestart|$boot") { 'PendingRestart' }
@@ -859,18 +857,77 @@ function Find-PythonRuntime {
         (Test-Path -LiteralPath $file -PathType Leaf)) { return $file }
 }
 
+function Find-ExistingPython([string]$runtime) {
+    $legacy = Get-RegisteredPackage $packages.python
+    $oldPath = $env:Path
+    try {
+        $env:Path += ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+        $pythonPaths = (Get-Command python -CommandType Application -All -ErrorAction SilentlyContinue).Source
+        $launcher = Find-ExistingCli @('py')
+    } finally { $env:Path = $oldPath }
+
+    $registrations = Get-Item -Path @(
+        'HKCU:\Software\Python\*\*\InstallPath'
+        'HKLM:\Software\Python\*\*\InstallPath'
+        'HKLM:\Software\WOW6432Node\Python\*\*\InstallPath'
+    ) -ErrorAction SilentlyContinue
+    $registeredVersions = @{}
+    $registeredPaths = foreach ($key in $registrations) {
+        $file = $key.GetValue('ExecutablePath')
+        $folder = $key.GetValue('')
+        if (!$file -and $folder) { $file = Join-Path $folder 'python.exe' -ErrorAction SilentlyContinue }
+        if ($file -and (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction SilentlyContinue)) {
+            $registeredVersions[$file] = (Get-ItemProperty -LiteralPath (Split-Path -Parent $key.PSPath) -Name SysVersion -ErrorAction SilentlyContinue).SysVersion
+            $file
+        }
+    }
+
+    $paths = @($runtime; $pythonPaths; $registeredPaths) | Where-Object { $_ } | Select-Object -Unique
+    $versionedPath = $null
+    $versions = @(foreach ($path in $paths) {
+        $versionInfo = $null
+        try { $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($path) } catch {
+            # An app execution alias may have no readable version resource.
+        }
+        if ($versionInfo.ProductName -match '^Python( \d|$)' -and
+            $versionInfo.ProductVersion -match '^\d+\.\d+\.\d+') {
+            if (!$versionedPath) { $versionedPath = $path }
+            $versionInfo.ProductVersion
+        } elseif ($registeredVersions[$path] -match '^\d+\.\d+') {
+            if (!$versionedPath) { $versionedPath = $path }
+            $registeredVersions[$path]
+        }
+    })
+    if ($legacy.DisplayName -match '^Python (\d+\.\d+\.\d+)') { $versions += $Matches[1] }
+    $path = @($runtime; $versionedPath; $paths; $launcher) | Where-Object { $_ } | Select-Object -First 1
+    if ($path -or $legacy) {
+        [pscustomobject]@{
+            Path = $path
+            Identity = if ($legacy) {
+                "$($legacy.PSPath)|$($legacy.DisplayVersion)|$($legacy.InstallDate)|$($legacy.InstallLocation)"
+            } else {
+                $fileIdentity = Get-InstalledFileIdentity $path
+                if ($fileIdentity) { $fileIdentity } else { $path }
+            }
+            Version = ($versions | Select-Object -Unique) -join ', '
+        }
+    }
+}
+
 function Invoke-PythonStep {
     $package = $packages.python
-    $legacy = Get-RegisteredPackage $package
-    if ($legacy) {
-        Write-StepDetail "Reusing $($legacy.DisplayName) $($legacy.DisplayVersion)."
-        return 'Ready'
-    }
     $pending = (Get-ItemProperty -LiteralPath $stateKey -ErrorAction SilentlyContinue).PythonSetupPending
     $python = Find-PythonRuntime
-    if ($python -and !$pending) {
-        Write-StepDetail "Reusing Python at $python."
-        return 'Ready'
+    if (!$python -or !$pending) {
+        $existing = Find-ExistingPython $python
+        if ($existing) {
+            if ($existing.Version) {
+                Write-StepDetail "Found Python $($existing.Version). Skipping installation."
+            } else {
+                Write-StepDetail "Found $($existing.Path). Skipping Python installation because a Python command is available. The runtime version could not be determined."
+            }
+            return 'Ready'
+        }
     }
     if ($python) {
         Write-StepDetail "Finish configuring the installed Python runtime at $python."

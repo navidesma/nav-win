@@ -7,6 +7,12 @@
 <p align="center"><strong>Your Windows workstation, on a USB drive.</strong></p>
 
 <p align="center">
+  <a href="https://navidesma.com/projects/nav-win">Project page</a>
+  ·
+  <a href="https://navidesma.com/fa/projects/nav-win" lang="fa" dir="rtl">صفحهٔ پروژه به فارسی</a>
+</p>
+
+<p align="center">
   <img src="docs/images/nav-win-hero.svg" width="640" alt="A blue USB drive marked with the Windows, Git, Ubuntu, and Docker logos">
 </p>
 

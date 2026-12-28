@@ -382,20 +382,21 @@ function Invoke-T3ServiceConfiguration([string]$cli, [string]$homePath, [string]
     if ($desktopSettings -isnot [pscustomobject]) { throw 'T3 Code desktop settings must contain a JSON object.' }
     $needsUp = !$status.service.installed -or !$status.lan.enabled
     $needsStart = $task -and $task.State -ne 'Running'
+    $needsElevation = $task -and $task.Principal.RunLevel -ne 'Highest'
     $needsFirewall = !$task -or !(Sync-T3LanFirewallRule $task)
     $needsDesktop = $desktopSettings.localEnvironmentEnabled -isnot [bool] -or $desktopSettings.localEnvironmentEnabled
-    if (!$needsUp -and !$needsStart -and !$needsFirewall -and !$needsDesktop) {
+    if (!$needsUp -and !$needsStart -and !$needsElevation -and !$needsFirewall -and !$needsDesktop) {
         Write-StepDetail 'The existing T3 Code service and LAN access are ready.'
         return 'Ready'
     }
     if ($needsUp) { Write-StepDetail 'Enable the T3 Code background service and LAN access.' }
     elseif ($needsStart) { Write-StepDetail 'Start the existing T3 Code background service.' }
+    if ($needsElevation) { Write-StepDetail 'Set the existing T3 Code task to run with highest privileges.' }
     if ($needsFirewall) { Write-StepDetail 'Allow the T3 Code service through Windows Firewall from the local subnet.' }
     if ($needsDesktop) { Write-StepDetail 'Set the desktop client to use the T3 Code service.' }
     if ($Preview) { return 'Planned' }
 
     Write-StepProgress 'Configuring'
-    $newService = !$task
     if ($needsUp) {
         Invoke-InstallCommand $cli @('up', '--lan', '--yes') 120 -LiveOutput | Out-Null
         $status = Get-T3AccessStatus $cli
@@ -408,18 +409,15 @@ function Invoke-T3ServiceConfiguration([string]$cli, [string]$homePath, [string]
             ($status.service.installedVersion -and $status.service.installedVersion -cne $ExpectedVersion)) {
             throw "T3 Code did not register the verified v$ExpectedVersion runtime for the service."
         }
-        if ($newService) { Initialize-T3ServiceTask $configuredTask }
-        $task = $configuredTask
     }
-    if (!$newService -and $task.State -ne 'Running') {
-        $task = Get-T3ServiceTask
-        if (!$task -or !(Test-T3TaskHome $task $homePath) -or $task.State -eq 'Disabled' -or
-            $cli -ne (Get-T3TaskProgram $task)) {
-            throw 'The T3 Code service registration changed before it could be started.'
-        }
-        if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task -ErrorAction Stop }
+    $task = Get-T3ServiceTask
+    if (!$task -or !(Test-T3TaskHome $task $homePath) -or $task.State -eq 'Disabled' -or
+        $task.Settings.Enabled -eq $false -or $cli -ne (Get-T3TaskProgram $task)) {
+        throw 'The T3 Code service registration changed before it could be configured.'
     }
+    Initialize-T3ServiceTask $task
     $task = Wait-T3ServiceRunning $homePath
+    if ($task.Principal.RunLevel -ne 'Highest') { throw 'T3 Code service task elevation could not be verified.' }
     if ($cli -ne (Get-T3TaskProgram $task) -or (Get-T3CommandVersion $cli) -cne $ExpectedVersion -or
         (Find-T3RunningServiceConflict $homePath $cli)) {
         throw "The running T3 Code task does not match the verified v$ExpectedVersion runtime."

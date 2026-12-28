@@ -94,10 +94,10 @@
   },
   "t3code": {
     "name": "T3 Code",
-    "version": "0.1.17",
-    "file": "T3 Code_0.1.17_User_X64_nullsoft_en-US.exe",
-    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.17/T3-Code-0.1.17-x64.exe",
-    "sha256": "f880fbfe8fad8b880a751d4e658ba4e6ca5a4a3129a3f3b3748a1181790263e1",
+    "version": "0.1.18",
+    "file": "T3 Code_0.1.18_User_X64_nullsoft_en-US.exe",
+    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.18/T3-Code-0.1.18-x64.exe",
+    "sha256": "e1081e9bf16df07e0db2b3bd590081a57af90f6439c8d815442aaf3059ef9397",
     "type": "exe",
     "detect": "^T3 Code(?:\\s|$)",
     "arguments": ["/S"]
@@ -252,10 +252,10 @@
     "arguments": ["/install", "/quiet", "/norestart"]
   },
   "t3cli": {
-    "version": "0.1.17",
-    "file": "t3-0.1.17-win32-x64.zip",
-    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.17/t3-0.1.17-win32-x64.zip",
-    "sha256": "9ac0650518e96406ea44c5d81dc5ab4e6baf31637a054fdf0e7ddf00bb18295a"
+    "version": "0.1.18",
+    "file": "t3-0.1.18-win32-x64.zip",
+    "source": "https://github.com/pingdotgg/t3code/releases/download/v0.1.18/t3-0.1.18-win32-x64.zip",
+    "sha256": "beb0551cc980ea54c04901d3f4266510efa307d27b03fd7f8048a7a41784d26e"
   },
   "smokeImage": {
     "tag": "hello-world:latest",
